@@ -2,6 +2,7 @@ package app.voicedeck.mobile
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -9,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,7 +55,16 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Recovers after a reboot, a crash or a revoked-then-restored permission.
-        if (Prefs(this).wantListening && !Bus.state.value.running) ListenService.start(this)
+        val ui = Bus.state.value
+        val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (Prefs(this).wantListening && !ui.running) {
+            ListenService.start(this)
+        } else if (ui.running && !ui.micService && micGranted) {
+            // The service started before the permission was granted, so it cannot hear you in the
+            // background. Restarting it while the app is visible gives it the microphone type.
+            ListenService.reload(this)
+        }
     }
 }
 
@@ -112,8 +123,15 @@ private fun Screen() {
                 OutlinedButton(onClick = { ListenService.stop(ctx) }) { Text("Stop") }
             } else {
                 Button(onClick = {
-                    save()
-                    ListenService.start(ctx)
+                    val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        // Start only after the microphone is allowed, otherwise Android silences it in the background.
+                        askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
+                    } else {
+                        save()
+                        ListenService.start(ctx)
+                    }
                 }) { Text("Start listening") }
             }
             OutlinedButton(onClick = {

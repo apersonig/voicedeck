@@ -111,16 +111,19 @@ class ListenService : Service() {
     /** Must be called within a few seconds of every start command. */
     private fun promote() {
         val note = Notifier.ongoing(this, statusLine())
-        val preferred = if (hasMicPermission()) {
+        val micType = hasMicPermission()
+        val preferred = if (micType) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         }
         try {
             ServiceCompat.startForeground(this, Notifier.ONGOING_ID, note, preferred)
+            Bus.update { it.copy(micService = micType) }
         } catch (e: Exception) {
             try {
                 ServiceCompat.startForeground(this, Notifier.ONGOING_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                Bus.update { it.copy(micService = false) }
             } catch (e2: Exception) {
                 Bus.update { it.copy(error = "Android would not start the service: ${e2.message}") }
                 Notifier.startPrompt(this, "Tap to start listening.")

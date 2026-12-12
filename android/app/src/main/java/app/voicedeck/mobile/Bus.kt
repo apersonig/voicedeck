@@ -16,6 +16,8 @@ data class UiState(
     val lastHeard: String = "",
     val lastResult: String = "",
     val modelReady: Boolean = true,
+    /** True when the service holds the microphone foreground type (needed to hear you in the background). */
+    val micService: Boolean = false,
     val error: String = "",
 )
 
