@@ -27,6 +27,7 @@ impl Executor for SystemExecutor {
             Sleep => sleep().map(|_| "Sleeping".into()),
             ShowDesktop => show_desktop().map(|_| "Desktop shown".into()),
             Screenshot => screenshot().map(|_| "Screenshot taken".into()),
+            CloseAll => close_all().map(|_| "Asked all windows to close".into()),
             OpenApp(name) => {
                 let target = self.apps.get(name).ok_or("unknown app")?;
                 open_app(target).map(|_| format!("Opened {name}"))
@@ -123,6 +124,18 @@ fn show_desktop() -> Result<(), String> {
     } else {
         Err("show desktop is only supported on Windows".into())
     }
+}
+
+/// Politely asks every app window to close, so apps with unsaved work still prompt you.
+/// Leaves the desktop shell and VoiceDeck itself alone.
+#[cfg(target_os = "windows")]
+fn close_all() -> Result<(), String> {
+    let script = "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and @('explorer','voicedeck','ApplicationFrameHost','TextInputHost','SystemSettings','ShellExperienceHost','SearchHost','StartMenuExperienceHost') -notcontains $_.ProcessName } | ForEach-Object { [void]$_.CloseMainWindow() }";
+    run(Command::new("powershell").args(["-NoProfile", "-Command", script]))
+}
+#[cfg(not(target_os = "windows"))]
+fn close_all() -> Result<(), String> {
+    Err("close all windows is only supported on Windows".into())
 }
 
 fn screenshot() -> Result<(), String> {

@@ -13,6 +13,7 @@ pub enum Action {
     Sleep,
     ShowDesktop,
     Screenshot,
+    CloseAll,
     OpenApp(String),
 }
 
@@ -43,6 +44,7 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("sleep computer", Sleep),
         ("show desktop", ShowDesktop),
         ("screenshot", Screenshot),
+        ("close all windows", CloseAll),
     ]
 }
 
@@ -97,6 +99,7 @@ mod tests {
         assert_eq!(parse("Pause", &c), Some(Action::PlayPause));
         assert_eq!(parse("  please   next track ", &c), Some(Action::Next));
         assert_eq!(parse("Volume up, please!", &c), Some(Action::VolumeUp));
+        assert_eq!(parse("Close all windows", &c), Some(Action::CloseAll));
         assert_eq!(parse("make me a sandwich", &c), None);
     }
 

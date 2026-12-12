@@ -34,7 +34,7 @@ On first launch it creates a config file and generates a token, then sits in the
 
 Config location: `%APPDATA%\voicedeck\config.json` on Windows, `~/Library/Application Support/voicedeck/config.json` on macOS. Edit `apps` to choose what "open <name>" can launch. Only entries in that list can ever be launched.
 
-Built-in voice commands: play, pause, resume, next, previous, skip, volume up/down, louder, quieter, mute, unmute, lock, screen off, sleep computer, show desktop (Windows only), screenshot, and "open <app>".
+Built-in voice commands: play, pause, resume, next, previous, skip, volume up/down, louder, quieter, mute, unmute, lock, screen off, sleep computer, show desktop (Windows only), screenshot, close all windows (Windows only; apps with unsaved work still ask), and "open <app>".
 
 macOS: the first time a key press is sent, grant the app Accessibility access in System Settings > Privacy & Security. Lock uses `pmset displaysleepnow`, which locks immediately only if "Require password after screen saver begins" is set to immediately.
 

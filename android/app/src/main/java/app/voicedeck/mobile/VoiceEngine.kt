@@ -200,7 +200,7 @@ class VoiceEngine(
             "play", "pause", "resume", "play pause", "next", "next track", "skip",
             "previous", "previous track", "go back", "volume up", "louder", "volume down",
             "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
-            "sleep computer", "show desktop", "screenshot",
+            "sleep computer", "show desktop", "screenshot", "close all windows",
         )
     }
 }
