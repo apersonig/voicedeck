@@ -20,6 +20,9 @@ data class UiState(
     val micService: Boolean = false,
     val error: String = "",
     val pairStatus: String = "",
+    /** running, paused, done, failed, stopped, or empty when no agent task has run. */
+    val agentStatus: String = "",
+    val agentMessage: String = "",
 )
 
 /** Process-wide state shared by the service (writer) and the screen (reader). */

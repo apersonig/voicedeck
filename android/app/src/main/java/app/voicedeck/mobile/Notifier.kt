@@ -12,10 +12,12 @@ object Notifier {
     const val ONGOING_ID = 1
     const val ALERT_ID = 2
     const val PROMPT_ID = 3
+    const val AGENT_ID = 4
 
     private const val CH_LISTEN = "listening"
     private const val CH_ALERT = "mic_alert"
     private const val CH_PROMPT = "prompt"
+    private const val CH_AGENT = "agent"
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -32,6 +34,11 @@ object Notifier {
         )
         nm.createNotificationChannel(
             NotificationChannel(CH_PROMPT, "Start reminders", NotificationManager.IMPORTANCE_HIGH),
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_AGENT, "Screen agent", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Approval requests and results from the screen agent"
+            },
         )
     }
 
@@ -75,6 +82,19 @@ object Notifier {
 
     fun clearMicAlert(ctx: Context) {
         ctx.getSystemService(NotificationManager::class.java).cancel(ALERT_ID)
+    }
+
+    fun agent(ctx: Context, title: String, text: String) {
+        val n = NotificationCompat.Builder(ctx, CH_AGENT)
+            .setSmallIcon(R.drawable.ic_stat_mic)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(ctx))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        ctx.getSystemService(NotificationManager::class.java).notify(AGENT_ID, n)
     }
 
     /** Android 14+ does not allow a microphone service to start by itself, so ask for one tap. */

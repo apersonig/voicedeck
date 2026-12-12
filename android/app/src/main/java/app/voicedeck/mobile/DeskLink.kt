@@ -22,6 +22,9 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
         /** Outcome of a command that was sent. */
         fun onResult(ok: Boolean, message: String)
 
+        /** Progress of a screen-agent task, pushed by the PC. */
+        fun onAgent(status: String, message: String)
+
         /** Connection-level information (wrong token, nothing configured). Must not buzz the phone. */
         fun onNotice(message: String)
     }
@@ -100,6 +103,7 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
                         val arr = v.optJSONArray("phrases")
                         if (arr != null) cb.onPhrases(List(arr.length()) { arr.getString(it) })
                     }
+                    "agent" -> cb.onAgent(v.optString("status"), v.optString("message"))
                     "result" -> cb.onResult(v.optBoolean("ok"), v.optString("message"))
                     "error" -> cb.onNotice("PC refused the connection: ${v.optString("message")}")
                 }

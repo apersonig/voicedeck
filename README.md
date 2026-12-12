@@ -126,3 +126,25 @@ pc -> phone   {"type":"paired","token":"...","os":"windows"}
 phone -> pc   {"type":"command","id":7,"text":"pause"}
 pc -> phone   {"type":"result","id":7,"ok":true,"message":"Play/pause"}
 ```
+
+## Screen agent (experimental)
+
+The PC can let the local model look at the screen and act on it.
+
+1. Say "load model" (the model must be in memory first).
+2. Say "hey computer, agent", wait for the buzz, then say the task. Or type it in the phone app and tap Run.
+3. The PC takes a screenshot, asks the model for one action (click, type, key, scroll), performs it, and repeats.
+
+Safety rules, all enforced on the PC:
+
+- Starting a task asks for approval first (`agent_confirm_start` in config.json).
+- Anything the model marks risky, and key combos such as Alt+F4, Ctrl+W, Delete, Cmd+Q, pause for "approve" or "reject". Unanswered requests are rejected after 2 minutes.
+- It stops after 15 steps (`agent_max_steps`).
+- Say "stop agent", use "Stop agent" in the tray menu, or just move the mouse yourself.
+- Only one task runs at a time. "approve" does nothing unless a request is waiting.
+
+Calibration: with `agent_debug` on, every step's screenshot (with a red cross where it clicked) and the model's reply are saved in `%TEMP%\voicedeck-agent`. If clicks land in the wrong place, look there first.
+
+Status: the loop, parsing, safety rules, coordinate mapping and the phone link are tested with fakes. Real screen capture, real clicks and the real 7B model are untested; expect to tune the prompt. A 7B model will be slow (several seconds per step) and unreliable on small targets.
+
+On macOS, allow Screen Recording and Accessibility for VoiceDeck.

@@ -110,10 +110,31 @@ class VoiceEngine(
         var wakeRec = Recognizer(model, RATE.toFloat(), wakeGrammar())
         var cmdRec = Recognizer(model, RATE.toFloat(), commandGrammar())
         var listening = false
+        var dictRec: Recognizer? = null // free speech, used only to take down an agent task
+        var dictating = false
         var deadline = 0L
         val buf = ShortArray(RATE / 10) // 100 ms
         val waiting = "Waiting for \"$wake\""
         cb.onStage(waiting)
+
+        fun beginDictation(now: Long) {
+            dictRec?.close()
+            dictRec = Recognizer(model, RATE.toFloat())
+            dictating = true
+            listening = false
+            deadline = now + DICTATE_MS
+            cb.onWoke()
+            cb.onStage("Say the task for the agent")
+        }
+
+        fun endDictation() {
+            dictating = false
+            dictRec?.close()
+            dictRec = null
+            wakeRec.reset()
+            cb.onStage(waiting)
+        }
+
         try {
             while (running) {
                 val n = rec.read(buf, 0, buf.size)
@@ -133,7 +154,22 @@ class VoiceEngine(
                 }
 
                 val now = SystemClock.elapsedRealtime()
-                if (!listening) {
+                if (dictating) {
+                    val d = dictRec!!
+                    var task = ""
+                    if (d.acceptWaveForm(buf, n)) {
+                        task = clean(JSONObject(d.result).optString("text"))
+                    } else if (now > deadline) {
+                        task = clean(JSONObject(d.finalResult).optString("text"))
+                    }
+                    if (task.isNotEmpty()) {
+                        cb.onHeard("agent $task")
+                        cb.onCommand("agent $task")
+                        endDictation()
+                    } else if (now > deadline) {
+                        endDictation()
+                    }
+                } else if (!listening) {
                     if (wakeRec.acceptWaveForm(buf, n)) {
                         val t = clean(JSONObject(wakeRec.result).optString("text"))
                         if (t.isNotEmpty()) {
@@ -144,6 +180,8 @@ class VoiceEngine(
                                 cmdRec.reset()
                                 cb.onWoke()
                                 cb.onStage("Listening for a command")
+                            } else if (t == "$wake agent") {
+                                beginDictation(now)
                             } else if (t.startsWith("$wake ")) {
                                 cb.onCommand(t.removePrefix("$wake "))
                             }
@@ -154,7 +192,10 @@ class VoiceEngine(
                     if (cmdRec.acceptWaveForm(buf, n)) {
                         heard = clean(JSONObject(cmdRec.result).optString("text"))
                     }
-                    if (heard.isNotEmpty()) {
+                    if (heard == "agent") {
+                        cb.onHeard(heard)
+                        beginDictation(now)
+                    } else if (heard.isNotEmpty()) {
                         cb.onHeard(heard)
                         cb.onCommand(heard)
                         listening = false
@@ -170,6 +211,7 @@ class VoiceEngine(
         } finally {
             wakeRec.close()
             cmdRec.close()
+            dictRec?.close()
         }
     }
 
@@ -194,6 +236,7 @@ class VoiceEngine(
     companion object {
         const val RATE = 16000
         const val COMMAND_WINDOW_MS = 6000L
+        const val DICTATE_MS = 15000L
 
         /** Used until the PC has sent its own list. Mirrors the desktop's built-ins. */
         val DEFAULT_PHRASES = listOf(
@@ -202,6 +245,7 @@ class VoiceEngine(
             "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
             "sleep computer", "show desktop", "screenshot", "close all windows",
             "load model", "unload model", "model off",
+            "stop agent", "cancel agent", "approve", "reject", "agent",
         )
     }
 }

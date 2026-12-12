@@ -30,6 +30,8 @@ class ListenService : Service() {
         const val ACTION_START = "app.voicedeck.mobile.START"
         const val ACTION_RELOAD = "app.voicedeck.mobile.RELOAD"
         const val ACTION_STOP = "app.voicedeck.mobile.STOP"
+        const val ACTION_SEND = "app.voicedeck.mobile.SEND"
+        private const val EXTRA_TEXT = "text"
 
         fun start(ctx: Context) {
             ContextCompat.startForegroundService(
@@ -39,6 +41,13 @@ class ListenService : Service() {
 
         fun reload(ctx: Context) {
             ctx.startService(Intent(ctx, ListenService::class.java).setAction(ACTION_RELOAD))
+        }
+
+        /** Sends a command (as if spoken) to the PC. Used by the agent buttons. */
+        fun send(ctx: Context, text: String) {
+            ctx.startService(
+                Intent(ctx, ListenService::class.java).setAction(ACTION_SEND).putExtra(EXTRA_TEXT, text),
+            )
         }
 
         fun stop(ctx: Context) {
@@ -85,6 +94,12 @@ class ListenService : Service() {
                 shutdown()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_SEND -> {
+                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                if (text.isNotEmpty() && link?.send(text) != true) {
+                    Bus.update { it.copy(lastResult = "PC not connected") }
+                }
             }
             ACTION_RELOAD -> {
                 promote()
@@ -263,6 +278,24 @@ class ListenService : Service() {
         override fun onResult(ok: Boolean, message: String) {
             Bus.update { it.copy(lastResult = message) }
             if (!ok) vibrate(longArrayOf(0, 60, 80, 60))
+        }
+
+        override fun onAgent(status: String, message: String) {
+            Bus.update { it.copy(agentStatus = status, agentMessage = message) }
+            when (status) {
+                "paused" -> {
+                    vibrate(longArrayOf(0, 80, 100, 80, 100, 80))
+                    Notifier.agent(this@ListenService, "Agent needs approval", message)
+                }
+                "failed" -> {
+                    vibrate(longArrayOf(0, 60, 80, 60))
+                    Notifier.agent(this@ListenService, "Agent stopped", message)
+                }
+                "done" -> {
+                    vibrate(longArrayOf(0, 40))
+                    Notifier.agent(this@ListenService, "Agent finished", message)
+                }
+            }
         }
 
         override fun onNotice(message: String) {

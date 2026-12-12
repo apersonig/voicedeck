@@ -80,6 +80,7 @@ private fun Screen() {
     var token by remember { mutableStateOf(prefs.token) }
     var wake by remember { mutableStateOf(prefs.wake) }
     var remind by remember { mutableStateOf(prefs.remindMinutes.toString()) }
+    var task by remember { mutableStateOf("") }
 
     LaunchedEffect(ui.pairStatus) {
         if (ui.pairStatus.startsWith("Paired")) hosts = prefs.hosts
@@ -142,6 +143,32 @@ private fun Screen() {
             OutlinedButton(onClick = {
                 askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
             }) { Text("Grant permissions") }
+        }
+
+        Text("Screen agent", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp))
+        Text(
+            if (ui.agentStatus.isEmpty()) {
+                "Say \"load model\" first. Then say \"agent\" and the task, or type it here."
+            } else {
+                "${ui.agentStatus.replaceFirstChar { it.uppercase() }}: ${ui.agentMessage}"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (ui.agentStatus == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        Field("Task for the agent", task, { task = it }, hint = "e.g. open Spotify and play my liked songs")
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                enabled = task.isNotBlank() && ui.running,
+                onClick = { ListenService.send(ctx, "agent ${task.trim()}") },
+            ) { Text("Run") }
+            OutlinedButton(onClick = { ListenService.send(ctx, "stop agent") }) { Text("Stop agent") }
+        }
+        if (ui.agentStatus == "paused") {
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { ListenService.send(ctx, "approve") }) { Text("Approve") }
+                OutlinedButton(onClick = { ListenService.send(ctx, "reject") }) { Text("Reject") }
+            }
         }
 
         Text("Connection", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp))
