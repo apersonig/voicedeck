@@ -1,4 +1,4 @@
-use deck_core::{pairing, server, Action, Config, Executor, PairState};
+use deck_core::{hub::Hub, pairing, server, Action, Config, Executor, PairState};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ impl Executor for Recorder {
     }
 }
 
-async fn start() -> (String, Arc<Config>, Arc<Recorder>, Arc<PairState>) {
+async fn start() -> (String, Arc<Config>, Arc<Recorder>, Arc<PairState>, Arc<Hub>) {
     let mut cfg = Config::generate();
     cfg.apps.clear();
     cfg.apps.insert("notepad".into(), "notepad".into());
@@ -23,8 +23,9 @@ async fn start() -> (String, Arc<Config>, Arc<Recorder>, Arc<PairState>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let pair = Arc::new(PairState::new());
-    tokio::spawn(server::serve(listener, cfg.clone(), rec.clone(), pair.clone()));
-    (url, cfg, rec, pair)
+    let hub = Arc::new(Hub::new());
+    tokio::spawn(server::serve(listener, cfg.clone(), rec.clone(), pair.clone(), hub.clone()));
+    (url, cfg, rec, pair, hub)
 }
 
 async fn next_json<S>(ws: &mut S) -> Value
@@ -41,7 +42,7 @@ where
 
 #[tokio::test]
 async fn good_token_gets_phrases_and_can_run_commands() {
-    let (url, cfg, rec, _pair) = start().await;
+    let (url, cfg, rec, _pair, _hub) = start().await;
     let (mut ws, _) = connect_async(&url).await.unwrap();
     ws.send(Message::text(json!({"type":"hello","token":cfg.token}).to_string()))
         .await
@@ -65,7 +66,7 @@ async fn good_token_gets_phrases_and_can_run_commands() {
 
 #[tokio::test]
 async fn bad_token_is_rejected_and_nothing_runs() {
-    let (url, _cfg, rec, _pair) = start().await;
+    let (url, _cfg, rec, _pair, _hub) = start().await;
     let (mut ws, _) = connect_async(&url).await.unwrap();
     ws.send(Message::text(json!({"type":"hello","token":"wrong"}).to_string()))
         .await
@@ -79,7 +80,7 @@ async fn bad_token_is_rejected_and_nothing_runs() {
 
 #[tokio::test]
 async fn pairing_code_buys_the_token_exactly_once() {
-    let (url, cfg, _rec, pair) = start().await;
+    let (url, cfg, _rec, pair, _hub) = start().await;
     let code = pairing::to_hex(&pair.begin(std::time::Duration::from_secs(60)));
 
     let (mut ws, _) = connect_async(&url).await.unwrap();
@@ -96,8 +97,28 @@ async fn pairing_code_buys_the_token_exactly_once() {
 
 #[tokio::test]
 async fn pairing_without_a_pending_code_is_refused() {
-    let (url, _cfg, _rec, _pair) = start().await;
+    let (url, _cfg, _rec, _pair, _hub) = start().await;
     let (mut ws, _) = connect_async(&url).await.unwrap();
     ws.send(Message::text(json!({"type":"pair","code":"0000000000"}).to_string())).await.unwrap();
     assert_eq!(next_json(&mut ws).await["type"], "error");
+}
+
+#[tokio::test]
+async fn agent_progress_is_pushed_to_the_phone() {
+    let (url, cfg, _rec, _pair, hub) = start().await;
+    let (mut ws, _) = connect_async(&url).await.unwrap();
+    ws.send(Message::text(json!({"type":"hello","token":cfg.token}).to_string()))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "welcome");
+
+    hub.send(json!({"type":"agent","status":"paused","message":"Click Send?"}).to_string());
+    let e = next_json(&mut ws).await;
+    assert_eq!((e["type"].clone(), e["status"].clone()), (json!("agent"), json!("paused")));
+
+    // commands still work after an event was pushed
+    ws.send(Message::text(json!({"type":"command","id":9,"text":"pause"}).to_string()))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await["id"], 9);
 }

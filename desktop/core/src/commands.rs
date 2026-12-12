@@ -17,6 +17,11 @@ pub enum Action {
     LoadModel,
     UnloadModel,
     OpenApp(String),
+    /// Let the model drive the screen to do this task.
+    Agent(String),
+    AgentStop,
+    Approve,
+    Reject,
 }
 
 /// Built-in phrases. Keep them short and acoustically distinct; the phone
@@ -50,12 +55,18 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("load model", LoadModel),
         ("unload model", UnloadModel),
         ("model off", UnloadModel),
+        ("stop agent", AgentStop),
+        ("cancel agent", AgentStop),
+        ("approve", Approve),
+        ("reject", Reject),
     ]
 }
 
 /// Every phrase the desktop understands, sent to the phone on connect.
 pub fn phrases(cfg: &Config) -> Vec<String> {
     let mut out: Vec<String> = builtin().into_iter().map(|(p, _)| p.to_string()).collect();
+    // The phone switches to free dictation after this word; the task itself is not in the list.
+    out.push("agent".to_string());
     out.extend(cfg.apps.keys().map(|name| format!("open {}", normalize(name))));
     out
 }
@@ -75,10 +86,24 @@ pub fn normalize(text: &str) -> String {
     words.join(" ")
 }
 
+/// "agent open spotify and play jazz" -> the task, with the original capitalisation.
+fn agent_task(text: &str) -> Option<String> {
+    let t = text.trim();
+    let first = t.split_whitespace().next()?;
+    if !first.eq_ignore_ascii_case("agent") {
+        return None;
+    }
+    let task = t[first.len()..].trim().trim_matches(|c: char| c == '.' || c == ',').trim();
+    (!task.is_empty()).then(|| task.to_string())
+}
+
 pub fn parse(text: &str, cfg: &Config) -> Option<Action> {
     let norm = normalize(text);
     if let Some((_, action)) = builtin().into_iter().find(|(p, _)| *p == norm) {
         return Some(action);
+    }
+    if let Some(task) = agent_task(text) {
+        return Some(Action::Agent(task));
     }
     let name = norm.strip_prefix("open ")?;
     cfg.apps
@@ -108,6 +133,21 @@ mod tests {
         assert_eq!(parse("load model", &c), Some(Action::LoadModel));
         assert_eq!(parse("model off", &c), Some(Action::UnloadModel));
         assert_eq!(parse("make me a sandwich", &c), None);
+    }
+
+    #[test]
+    fn agent_tasks_keep_their_words() {
+        let c = cfg();
+        assert_eq!(
+            parse("Agent open Spotify and play Jazz.", &c),
+            Some(Action::Agent("open Spotify and play Jazz".into()))
+        );
+        assert_eq!(parse("agent", &c), None, "no task given");
+        assert_eq!(parse("agentless", &c), None);
+        assert_eq!(parse("stop agent", &c), Some(Action::AgentStop));
+        assert_eq!(parse("Approve", &c), Some(Action::Approve));
+        assert_eq!(parse("reject", &c), Some(Action::Reject));
+        assert!(phrases(&c).contains(&"agent".to_string()));
     }
 
     #[test]

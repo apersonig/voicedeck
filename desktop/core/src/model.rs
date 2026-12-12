@@ -14,6 +14,8 @@ pub struct ModelSettings {
     pub name: String,
     pub url: String,
     pub sound: PathBuf,
+    /// Context size. Used by both "load model" and the agent so Ollama never reloads the model.
+    pub num_ctx: u32,
 }
 
 impl ModelSettings {
@@ -22,30 +24,66 @@ impl ModelSettings {
             name: cfg.model.clone(),
             url: cfg.ollama_url.clone(),
             sound: PathBuf::from(&cfg.ready_sound),
+            num_ctx: cfg.num_ctx,
         }
     }
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(timeout)).build().into()
+}
+
+fn map_err(s: &ModelSettings, e: ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(404) => {
+            format!("Model '{0}' is not downloaded. Run: ollama pull {0}", s.name)
+        }
+        ureq::Error::StatusCode(code) => format!("Ollama answered with HTTP {code}"),
+        e => format!("Could not reach Ollama at {}: {e}. Is it running?", s.url),
+    }
+}
+
+fn endpoint(s: &ModelSettings, path: &str) -> String {
+    format!("{}{path}", s.url.trim_end_matches('/'))
+}
+
+/// POSTs JSON to Ollama and returns its JSON answer.
+pub(crate) fn post_json(
+    s: &ModelSettings,
+    path: &str,
+    body: serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let mut resp = agent(timeout)
+        .post(&endpoint(s, path))
+        .send_json(body)
+        .map_err(|e| map_err(s, e))?;
+    resp.body_mut().read_json().map_err(|e| format!("Unreadable answer from Ollama: {e}"))
 }
 
 /// Ollama loads a model when asked to generate with no prompt, and keeps it for `keep_alive`
 /// seconds (-1 = until told otherwise, 0 = unload now).
 fn call(s: &ModelSettings, keep_alive: i64, timeout: Duration) -> Result<(), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .into();
-    let url = format!("{}/api/generate", s.url.trim_end_matches('/'));
-    match agent
-        .post(&url)
-        .send_json(json!({"model": s.name, "keep_alive": keep_alive, "stream": false}))
-    {
-        Ok(_) => Ok(()),
-        Err(ureq::Error::StatusCode(404)) => Err(format!(
-            "Model '{0}' is not downloaded. Run: ollama pull {0}",
-            s.name
-        )),
-        Err(ureq::Error::StatusCode(code)) => Err(format!("Ollama answered with HTTP {code}")),
-        Err(e) => Err(format!("Could not reach Ollama at {}: {e}. Is it running?", s.url)),
-    }
+    post_json(
+        s,
+        "/api/generate",
+        json!({"model": s.name, "keep_alive": keep_alive, "stream": false, "options": {"num_ctx": s.num_ctx}}),
+        timeout,
+    )
+    .map(|_| ())
+}
+
+/// Is the configured model currently in memory?
+pub fn is_loaded(s: &ModelSettings) -> Result<bool, String> {
+    let mut resp = agent(Duration::from_secs(10))
+        .get(&endpoint(s, "/api/ps"))
+        .call()
+        .map_err(|e| map_err(s, e))?;
+    let v: serde_json::Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
+    Ok(v["models"]
+        .as_array()
+        .map(|a| a.iter().any(|m| m["name"] == s.name.as_str() || m["model"] == s.name.as_str()))
+        .unwrap_or(false))
 }
 
 /// Loads the model, then plays the ready sound. A missing sound file never makes loading fail.
@@ -152,6 +190,7 @@ mod tests {
             name: "qwen2.5vl:7b".into(),
             url,
             sound: PathBuf::from("/definitely/not/here/model.mp3"),
+            num_ctx: 8192,
         }
     }
 
@@ -164,6 +203,7 @@ mod tests {
         let body = body_of(&request);
         assert_eq!(body["keep_alive"], -1);
         assert_eq!(body["model"], "qwen2.5vl:7b");
+        assert_eq!(body["options"]["num_ctx"], 8192);
         assert!(msg.contains("loaded") && msg.contains("no sound"), "{msg}");
     }
 
@@ -179,6 +219,16 @@ mod tests {
         let (url, _h) = fake_ollama("404 Not Found", r#"{"error":"model not found"}"#);
         let err = load(&settings(url)).unwrap_err();
         assert!(err.contains("ollama pull qwen2.5vl:7b"), "{err}");
+    }
+
+    #[test]
+    fn is_loaded_reads_the_running_models_list() {
+        let (url, h) = fake_ollama("200 OK", r#"{"models":[{"name":"qwen2.5vl:7b","model":"qwen2.5vl:7b"}]}"#);
+        assert_eq!(is_loaded(&settings(url)), Ok(true));
+        assert!(h.join().unwrap().starts_with("GET /api/ps"));
+
+        let (url, _h) = fake_ollama("200 OK", r#"{"models":[]}"#);
+        assert_eq!(is_loaded(&settings(url)), Ok(false));
     }
 
     #[test]

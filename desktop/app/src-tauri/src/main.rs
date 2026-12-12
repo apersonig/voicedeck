@@ -62,26 +62,30 @@ fn main() {
 
             let _ = app.autolaunch().enable();
 
-            let exec = Arc::new(SystemExecutor::from_config(&cfg));
+            let hub = Arc::new(deck_core::hub::Hub::new());
+            let exec = Arc::new(SystemExecutor::from_config(&cfg, hub.clone()));
+            let agent = exec.agent.clone();
             let c = cfg.clone();
             let p = pair.clone();
             tauri::async_runtime::spawn(async move {
                 match tokio::net::TcpListener::bind((c.bind.as_str(), c.port)).await {
                     Ok(listener) => {
-                        let _ = server::serve(listener, c, exec, p).await;
+                        let _ = server::serve(listener, c, exec, p, hub).await;
                     }
                     Err(e) => eprintln!("cannot listen on port {}: {e}", c.port),
                 }
             });
 
             let show = MenuItem::with_id(app, "show", "Pair a phone / info", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop_agent", "Stop agent", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit VoiceDeck", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &stop, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().expect("missing icon").clone())
                 .tooltip("VoiceDeck")
                 .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "stop_agent" => agent.request_stop(),
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();

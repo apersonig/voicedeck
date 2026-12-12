@@ -5,11 +5,13 @@
 //! phone -> desktop  {"type":"command","id":7,"text":"pause"}
 //! desktop -> phone  {"type":"result","id":7,"ok":true,"message":"Play/pause"}
 //!
+//! desktop -> phone  {"type":"agent","status":"running|paused|done|failed|stopped","message":"..."}  (pushed any time)
+//!
 //! Pairing (first frame instead of hello, only while a pairing code is pending):
 //! phone -> desktop  {"type":"pair","code":"<10 hex>","device":"pixel"}
 //! desktop -> phone  {"type":"paired","token":"...","os":"windows"}  or  {"type":"error",...}
 
-use crate::{actions::Executor, commands, config::Config, pairing::PairState};
+use crate::{actions::Executor, commands, config::Config, hub::Hub, pairing::PairState};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -41,12 +43,13 @@ pub async fn serve(
     cfg: Arc<Config>,
     exec: Arc<dyn Executor>,
     pair: Arc<PairState>,
+    hub: Arc<Hub>,
 ) -> std::io::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
-        let (cfg, exec, pair) = (cfg.clone(), exec.clone(), pair.clone());
+        let (cfg, exec, pair, hub) = (cfg.clone(), exec.clone(), pair.clone(), hub.clone());
         tokio::spawn(async move {
-            let _ = handle(stream, cfg, exec, pair).await;
+            let _ = handle(stream, cfg, exec, pair, hub).await;
         });
     }
 }
@@ -56,6 +59,7 @@ async fn handle(
     cfg: Arc<Config>,
     exec: Arc<dyn Executor>,
     pair: Arc<PairState>,
+    hub: Arc<Hub>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut ws = accept_async(stream).await?;
 
@@ -95,8 +99,22 @@ async fn handle(
     let welcome = json!({"type":"welcome","os":os_name(),"phrases":commands::phrases(&cfg)});
     ws.send(Message::text(welcome.to_string())).await?;
 
-    while let Some(msg) = ws.next().await {
-        let msg = msg?;
+    let mut events = hub.subscribe();
+    loop {
+        let msg = tokio::select! {
+            m = ws.next() => match m {
+                Some(m) => m?,
+                None => break,
+            },
+            ev = events.recv() => {
+                match ev {
+                    Ok(json) => ws.send(Message::text(json)).await?,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+                continue;
+            }
+        };
         let Message::Text(text) = msg else {
             if msg.is_close() {
                 break;

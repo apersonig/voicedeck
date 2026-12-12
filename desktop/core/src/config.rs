@@ -23,6 +23,29 @@ pub struct Config {
     /// Played through the PC speakers when the model has finished loading.
     #[serde(default = "default_ready_sound")]
     pub ready_sound: String,
+    /// Context size for the model. Keep it the same for loading and for the agent.
+    #[serde(default = "default_num_ctx")]
+    pub num_ctx: u32,
+    #[serde(default = "default_agent_max_steps")]
+    pub agent_max_steps: usize,
+    /// Ask for approval before an agent task starts (speech can be misheard).
+    #[serde(default = "default_true")]
+    pub agent_confirm_start: bool,
+    /// Save each step's screenshot (with a red cross where it clicked) so you can check its aim.
+    #[serde(default = "default_true")]
+    pub agent_debug: bool,
+}
+
+fn default_num_ctx() -> u32 {
+    8192
+}
+
+fn default_agent_max_steps() -> usize {
+    15
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_model() -> String {
@@ -56,6 +79,10 @@ impl Config {
             model: default_model(),
             ollama_url: default_ollama_url(),
             ready_sound: default_ready_sound(),
+            num_ctx: default_num_ctx(),
+            agent_max_steps: default_agent_max_steps(),
+            agent_confirm_start: true,
+            agent_debug: true,
         }
     }
 
@@ -126,6 +153,7 @@ mod tests {
         let cfg: Config = serde_json::from_str(old).unwrap();
         assert_eq!(cfg.model, "qwen2.5vl:7b");
         assert!(cfg.ready_sound.ends_with("model.mp3"));
+        assert_eq!((cfg.num_ctx, cfg.agent_max_steps, cfg.agent_confirm_start), (8192, 15, true));
     }
 
     #[test]

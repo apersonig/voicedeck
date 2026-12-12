@@ -1,0 +1,375 @@
+//! The real-world parts of the screen agent: screenshots, mouse/keyboard and the Ollama model.
+
+use crate::agent::{AgentDeps, AgentSettings, Brain, Frame, Hands, MouseButton, Screen};
+use crate::model::{self, ModelSettings};
+use base64::Engine as _;
+use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use serde_json::{json, Value};
+use std::{thread, time::Duration};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::process::Command;
+
+impl AgentDeps {
+    pub fn real(model: &ModelSettings, settings: AgentSettings) -> Self {
+        AgentDeps {
+            screen: Box::new(ScreenGrabber),
+            hands: Box::new(EnigoHands),
+            brain: Box::new(OllamaBrain { settings: model.clone() }),
+            settings,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screen
+// ---------------------------------------------------------------------------------------------
+
+/// Largest picture sent to the model. Small enough to be fast on an 8 GB card.
+const MAX_W: u32 = 1280;
+const MAX_H: u32 = 720;
+/// Qwen2.5-VL reads images in 28-pixel blocks; sending exact multiples keeps its
+/// coordinates identical to our pixels.
+const BLOCK: u32 = 28;
+
+pub fn target_size(w: u32, h: u32) -> (u32, u32) {
+    let scale = (MAX_W as f64 / w as f64).min(MAX_H as f64 / h as f64).min(1.0);
+    let snap = |v: u32| (((v as f64 * scale) as u32) / BLOCK).max(1) * BLOCK;
+    (snap(w), snap(h))
+}
+
+/// Shrinks a full-resolution PNG screenshot for the model.
+pub fn prepare_frame(png: &[u8], screen_w: i32, screen_h: i32) -> Result<Frame, String> {
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let (tw, th) = target_size(img.width(), img.height());
+    let small = image::imageops::resize(&img.to_rgba8(), tw, th, image::imageops::FilterType::Triangle);
+    let mut out = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(Frame { png: out.into_inner(), img_w: tw, img_h: th, screen_w, screen_h })
+}
+
+pub struct ScreenGrabber;
+
+impl Screen for ScreenGrabber {
+    fn capture(&self) -> Result<Frame, String> {
+        let (sw, sh) = Enigo::new(&Settings::default())
+            .map_err(|e| format!("input unavailable: {e}"))?
+            .main_display()
+            .map_err(|e| e.to_string())?;
+        let path = std::env::temp_dir().join(format!("voicedeck-shot-{}.png", std::process::id()));
+        let grabbed = grab_to(&path);
+        let bytes = grabbed.and_then(|_| std::fs::read(&path).map_err(|e| e.to_string()));
+        let _ = std::fs::remove_file(&path);
+        prepare_frame(&bytes?, sw, sh)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn grab_to(path: &std::path::Path) -> Result<(), String> {
+    // DPI awareness first, so the capture is in real pixels like the mouse coordinates.
+    let script = format!(
+        r#"$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class Dpi {{ [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }}'
+[void][Dpi]::SetProcessDPIAware()
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()"#,
+        path.display().to_string().replace('\'', "''")
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-Command", &script]);
+    crate::actions::quiet(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn grab_to(path: &std::path::Path) -> Result<(), String> {
+    // Needs Screen Recording permission for VoiceDeck in System Settings.
+    let status = Command::new("screencapture")
+        .args(["-x", "-m", "-t", "png"])
+        .arg(path)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err("screencapture failed (is Screen Recording allowed?)".into()) }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn grab_to(_path: &std::path::Path) -> Result<(), String> {
+    Err("screen capture is only supported on Windows and macOS".into())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mouse and keyboard
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Ctrl,
+    Alt,
+    Shift,
+    Meta,
+    Enter,
+    Tab,
+    Esc,
+    Backspace,
+    Delete,
+    Space,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F(u8),
+    Char(char),
+}
+
+fn named(token: &str) -> Result<Named, String> {
+    let t = token.trim().to_lowercase();
+    Ok(match t.as_str() {
+        "ctrl" | "control" => Named::Ctrl,
+        "alt" | "option" => Named::Alt,
+        "shift" => Named::Shift,
+        "win" | "windows" | "cmd" | "command" | "super" | "meta" => Named::Meta,
+        "enter" | "return" => Named::Enter,
+        "tab" => Named::Tab,
+        "esc" | "escape" => Named::Esc,
+        "backspace" => Named::Backspace,
+        "delete" | "del" => Named::Delete,
+        "space" => Named::Space,
+        "up" => Named::Up,
+        "down" => Named::Down,
+        "left" => Named::Left,
+        "right" => Named::Right,
+        "home" => Named::Home,
+        "end" => Named::End,
+        "pageup" => Named::PageUp,
+        "pagedown" => Named::PageDown,
+        f if f.starts_with('f') && f[1..].parse::<u8>().map(|n| (1..=12).contains(&n)).unwrap_or(false) => {
+            Named::F(f[1..].parse().unwrap())
+        }
+        c if c.chars().count() == 1 => Named::Char(c.chars().next().unwrap()),
+        _ => return Err(format!("unknown key \"{token}\"")),
+    })
+}
+
+fn is_modifier(n: Named) -> bool {
+    matches!(n, Named::Ctrl | Named::Alt | Named::Shift | Named::Meta)
+}
+
+/// "ctrl+shift+t" -> (modifiers, final key). Everything before the last token must be a modifier.
+pub fn parse_combo(combo: &str) -> Result<(Vec<Named>, Named), String> {
+    let tokens: Vec<&str> = combo.split('+').map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+    let (last, mods) = tokens.split_last().ok_or("empty key combo")?;
+    let mods = mods.iter().map(|t| named(t)).collect::<Result<Vec<_>, _>>()?;
+    if mods.iter().any(|m| !is_modifier(*m)) {
+        return Err(format!("\"{combo}\": only the last key may be a non-modifier"));
+    }
+    Ok((mods, named(last)?))
+}
+
+fn to_enigo(n: Named) -> Key {
+    match n {
+        Named::Ctrl => Key::Control,
+        Named::Alt => Key::Alt,
+        Named::Shift => Key::Shift,
+        Named::Meta => Key::Meta,
+        Named::Enter => Key::Return,
+        Named::Tab => Key::Tab,
+        Named::Esc => Key::Escape,
+        Named::Backspace => Key::Backspace,
+        Named::Delete => Key::Delete,
+        Named::Space => Key::Space,
+        Named::Up => Key::UpArrow,
+        Named::Down => Key::DownArrow,
+        Named::Left => Key::LeftArrow,
+        Named::Right => Key::RightArrow,
+        Named::Home => Key::Home,
+        Named::End => Key::End,
+        Named::PageUp => Key::PageUp,
+        Named::PageDown => Key::PageDown,
+        Named::F(1) => Key::F1,
+        Named::F(2) => Key::F2,
+        Named::F(3) => Key::F3,
+        Named::F(4) => Key::F4,
+        Named::F(5) => Key::F5,
+        Named::F(6) => Key::F6,
+        Named::F(7) => Key::F7,
+        Named::F(8) => Key::F8,
+        Named::F(9) => Key::F9,
+        Named::F(10) => Key::F10,
+        Named::F(11) => Key::F11,
+        Named::F(_) => Key::F12,
+        Named::Char(c) => Key::Unicode(c),
+    }
+}
+
+pub struct EnigoHands;
+
+fn enigo() -> Result<Enigo, String> {
+    Enigo::new(&Settings::default()).map_err(|e| format!("input unavailable: {e}"))
+}
+
+impl Hands for EnigoHands {
+    fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<(), String> {
+        let mut e = enigo()?;
+        e.move_mouse(x, y, Coordinate::Abs).map_err(|e| e.to_string())?;
+        thread::sleep(Duration::from_millis(80));
+        let b = match button {
+            MouseButton::Left => Button::Left,
+            MouseButton::Right => Button::Right,
+        };
+        for i in 0..count {
+            if i > 0 {
+                thread::sleep(Duration::from_millis(70));
+            }
+            e.button(b, Direction::Click).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn type_text(&self, text: &str) -> Result<(), String> {
+        enigo()?.text(text).map_err(|e| e.to_string())
+    }
+
+    fn key(&self, combo: &str) -> Result<(), String> {
+        let (mods, key) = parse_combo(combo)?;
+        let mut e = enigo()?;
+        for m in &mods {
+            e.key(to_enigo(*m), Direction::Press).map_err(|e| e.to_string())?;
+        }
+        let result = e.key(to_enigo(key), Direction::Click).map_err(|e| e.to_string());
+        for m in mods.iter().rev() {
+            let _ = e.key(to_enigo(*m), Direction::Release); // always let go of modifiers
+        }
+        result
+    }
+
+    fn scroll(&self, amount: i32) -> Result<(), String> {
+        enigo()?.scroll(amount, Axis::Vertical).map_err(|e| e.to_string())
+    }
+
+    fn cursor(&self) -> Result<(i32, i32), String> {
+        enigo()?.location().map_err(|e| e.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Model
+// ---------------------------------------------------------------------------------------------
+
+const SYSTEM_PROMPT: &str = r#"You operate a computer by looking at a screenshot and replying with exactly ONE JSON action. Coordinates are pixels in the screenshot, origin at the top-left corner.
+
+Actions:
+{"action":"click","x":0,"y":0}
+{"action":"double_click","x":0,"y":0}
+{"action":"right_click","x":0,"y":0}
+{"action":"type","text":"text to type"}
+{"action":"key","keys":"ctrl+l"}
+{"action":"scroll","direction":"down","amount":3}
+{"action":"wait"}
+{"action":"done","summary":"what was accomplished"}
+{"action":"fail","reason":"why it cannot be done"}
+
+Rules:
+- Reply with only the JSON object. No explanations.
+- Do one small step at a time, then look at the next screenshot.
+- Click on the visible target itself. Click a text box before typing into it.
+- Add "risky":true to any action that sends, deletes, buys, closes unsaved work, or cannot be undone.
+- Reply with done only when the screenshot shows the task is complete. Reply with fail if you are stuck."#;
+
+pub struct OllamaBrain {
+    pub settings: ModelSettings,
+}
+
+impl Brain for OllamaBrain {
+    fn decide(&self, task: &str, history: &[String], frame: &Frame) -> Result<String, String> {
+        let s = &self.settings;
+        let steps = if history.is_empty() {
+            "none yet".to_string()
+        } else {
+            history
+                .iter()
+                .enumerate()
+                .map(|(i, h)| format!("{}. {h}", i + 1))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let user = format!(
+            "Task: {task}\nScreenshot size: {}x{} pixels\nSteps already taken:\n{steps}\n\nWhat is the next action?",
+            frame.img_w, frame.img_h
+        );
+        let image = base64::engine::general_purpose::STANDARD.encode(&frame.png);
+        let body = json!({
+            "model": s.name,
+            "stream": false,
+            "keep_alive": -1,
+            // Must match the value used by "load model", or Ollama reloads the model.
+            "options": {"temperature": 0, "num_ctx": s.num_ctx},
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user, "images": [image]}
+            ]
+        });
+        let v: Value = model::post_json(s, "/api/chat", body, Duration::from_secs(180))?;
+        v["message"]["content"]
+            .as_str()
+            .map(|t| t.to_string())
+            .ok_or_else(|| "Ollama's reply had no message".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_size_snaps_to_blocks_and_keeps_aspect() {
+        assert_eq!(target_size(1920, 1080), (1260, 700));
+        assert_eq!(target_size(2560, 1440), (1260, 700));
+        assert_eq!(target_size(3840, 2160), (1260, 700));
+        let (w, h) = target_size(800, 600); // already small: never upscaled
+        assert!(w <= 800 && h <= 600 && w % 28 == 0 && h % 28 == 0);
+        let (w, h) = target_size(1080, 1920); // portrait
+        assert!(h <= 720 && w % 28 == 0 && h % 28 == 0);
+    }
+
+    #[test]
+    fn prepare_frame_shrinks_and_records_both_sizes() {
+        let mut img = image::RgbaImage::new(1920, 1080);
+        for p in img.pixels_mut() {
+            *p = image::Rgba([10, 20, 30, 255]);
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let f = prepare_frame(&png.into_inner(), 1920, 1080).unwrap();
+        assert_eq!((f.img_w, f.img_h), (1260, 700));
+        assert_eq!((f.screen_w, f.screen_h), (1920, 1080));
+        let back = image::load_from_memory(&f.png).unwrap();
+        assert_eq!((back.width(), back.height()), (1260, 700));
+        // the centre of the model's picture is the centre of the screen
+        assert_eq!(f.to_screen(630, 350), (960, 540));
+    }
+
+    #[test]
+    fn combos_parse() {
+        assert_eq!(parse_combo("ctrl+shift+T").unwrap(), (vec![Named::Ctrl, Named::Shift], Named::Char('t')));
+        assert_eq!(parse_combo("Enter").unwrap(), (vec![], Named::Enter));
+        assert_eq!(parse_combo("win+d").unwrap(), (vec![Named::Meta], Named::Char('d')));
+        assert_eq!(parse_combo("alt + F4").unwrap(), (vec![Named::Alt], Named::F(4)));
+        assert!(parse_combo("a+b").is_err(), "a is not a modifier");
+        assert!(parse_combo("").is_err());
+        assert!(parse_combo("ctrl+banana").is_err());
+        assert!(parse_combo("f13").is_err());
+    }
+}

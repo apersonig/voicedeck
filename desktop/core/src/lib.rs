@@ -3,6 +3,9 @@
 //! tested on any OS.
 
 pub mod actions;
+pub mod agent;
+pub mod agent_io;
+pub mod hub;
 pub mod commands;
 pub mod config;
 pub mod model;

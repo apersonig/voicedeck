@@ -1,6 +1,12 @@
-use crate::{commands::Action, config::Config, model};
+use crate::{
+    agent::{AgentDeps, AgentHandle, AgentSettings, Control},
+    commands::Action,
+    config::Config,
+    hub::Hub,
+    model,
+};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-use std::{collections::BTreeMap, process::Command};
+use std::{collections::BTreeMap, process::Command, sync::Arc};
 
 /// Anything that can carry out an action. The server only talks to this trait,
 /// which keeps it testable without touching the real keyboard.
@@ -11,14 +17,35 @@ pub trait Executor: Send + Sync {
 pub struct SystemExecutor {
     pub apps: BTreeMap<String, String>,
     pub model: model::ModelSettings,
+    pub agent: Arc<AgentHandle>,
+    pub hub: Arc<Hub>,
+    agent_settings: AgentSettings,
 }
 
 impl SystemExecutor {
-    pub fn from_config(cfg: &Config) -> Self {
+    pub fn from_config(cfg: &Config, hub: Arc<Hub>) -> Self {
+        let defaults = AgentSettings::default();
         SystemExecutor {
             apps: cfg.apps.clone(),
             model: model::ModelSettings::from_config(cfg),
+            agent: Arc::new(AgentHandle::new()),
+            hub,
+            agent_settings: AgentSettings {
+                max_steps: cfg.agent_max_steps,
+                confirm_start: cfg.agent_confirm_start,
+                debug_dir: cfg.agent_debug.then(|| std::env::temp_dir().join("voicedeck-agent")),
+                ..defaults
+            },
         }
+    }
+
+    fn start_agent(&self, task: &str) -> Result<String, String> {
+        if !model::is_loaded(&self.model)? {
+            return Err("The model isn't loaded. Say \"load model\" first.".into());
+        }
+        let deps = Arc::new(AgentDeps::real(&self.model, self.agent_settings.clone()));
+        let hub = self.hub.clone();
+        self.agent.start(task.to_string(), deps, Arc::new(move |e| hub.send(e.to_json())))
     }
 }
 
@@ -40,6 +67,10 @@ impl Executor for SystemExecutor {
             CloseAll => close_all().map(|_| "Asked all windows to close".into()),
             LoadModel => model::load(&self.model),
             UnloadModel => model::unload(&self.model),
+            Agent(task) => self.start_agent(task),
+            AgentStop => self.agent.control(Control::Stop),
+            Approve => self.agent.control(Control::Approve),
+            Reject => self.agent.control(Control::Reject),
             OpenApp(name) => {
                 let target = self.apps.get(name).ok_or("unknown app")?;
                 open_app(target).map(|_| format!("Opened {name}"))
