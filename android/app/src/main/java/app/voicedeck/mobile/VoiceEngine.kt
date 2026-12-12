@@ -32,6 +32,7 @@ class VoiceEngine(
         fun onHeard(text: String)
         fun onCommand(text: String)
         fun onFrame(peak: Int)
+        fun onSamples(buf: ShortArray, n: Int)
         fun onRecording(sessionId: Int)
         fun onRecorderError(message: String)
     }
@@ -122,6 +123,7 @@ class VoiceEngine(
                 }
                 if (n == 0) continue
                 cb.onFrame(peak(buf, n))
+                cb.onSamples(buf, n)
 
                 if (dirty) {
                     dirty = false

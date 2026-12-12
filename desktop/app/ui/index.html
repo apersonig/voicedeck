@@ -46,6 +46,8 @@
     border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
   }
   button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .pair { margin-top: 20px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  #pairmsg { margin: 0; font-size: 13px; color: var(--muted); }
   .hint { margin-top: 20px; font-size: 13px; color: var(--muted); }
 </style>
 </head>
@@ -61,9 +63,18 @@
     </div>
     <div class="row"><dt>Config file</dt><dd id="cfg">…</dd></div>
   </dl>
+  <div class="pair">
+    <button id="pair" type="button">Pair a phone by sound</button>
+    <p id="pairmsg">On the phone, tap "Pair by sound" first, then press this.</p>
+  </div>
   <p class="hint">Use this machine's Tailscale name or 100.x address as the host. Edit the config file to add apps you can open by voice.</p>
 <script>
   const { invoke } = window.__TAURI__.core;
+  document.getElementById('pair').onclick = async () => {
+    const msg = document.getElementById('pairmsg');
+    try { msg.textContent = await invoke('pair_phone'); }
+    catch (e) { msg.textContent = 'Could not start pairing: ' + e; }
+  };
   invoke('info').then(i => {
     document.getElementById('os').textContent = i.os;
     document.getElementById('port').textContent = i.port;

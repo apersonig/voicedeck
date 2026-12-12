@@ -64,20 +64,28 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
     private fun connect() {
         if (!running) return
         val hosts = prefs.hostList()
-        if (hosts.isEmpty() || prefs.token.isEmpty()) {
+        if (hosts.isEmpty()) {
             cb.onState(LinkState.OFFLINE, "")
-            cb.onNotice("Set the PC host and token first")
+            cb.onNotice("Pair with the PC or set its host and token first")
             schedule()
             return
         }
         val host = hosts[hostIndex % hosts.size]
+        val token = prefs.tokenFor(host)
+        if (token.isEmpty()) {
+            cb.onState(LinkState.OFFLINE, "")
+            cb.onNotice("No token for $host. Pair with it or enter one.")
+            hostIndex++
+            schedule()
+            return
+        }
         cb.onState(LinkState.CONNECTING, host)
         val request = Request.Builder().url("ws://$host:${prefs.port}").build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val hello = JSONObject()
                     .put("type", "hello")
-                    .put("token", prefs.token)
+                    .put("token", token)
                     .put("device", Build.MODEL)
                 webSocket.send(hello.toString())
             }

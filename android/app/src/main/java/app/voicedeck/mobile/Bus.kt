@@ -19,6 +19,7 @@ data class UiState(
     /** True when the service holds the microphone foreground type (needed to hear you in the background). */
     val micService: Boolean = false,
     val error: String = "",
+    val pairStatus: String = "",
 )
 
 /** Process-wide state shared by the service (writer) and the screen (reader). */

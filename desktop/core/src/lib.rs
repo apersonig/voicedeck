@@ -5,8 +5,11 @@
 pub mod actions;
 pub mod commands;
 pub mod config;
+pub mod modem;
+pub mod pairing;
 pub mod server;
 
 pub use actions::{Executor, SystemExecutor};
 pub use commands::{parse, phrases, Action};
 pub use config::Config;
+pub use pairing::PairState;

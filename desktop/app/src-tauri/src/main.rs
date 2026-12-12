@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use deck_core::{server, Config, SystemExecutor};
+use deck_core::{pairing, server, Config, PairState, SystemExecutor};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::{
@@ -28,8 +28,25 @@ fn info(cfg: tauri::State<'_, Arc<Config>>) -> Info {
     }
 }
 
+#[tauri::command]
+fn pair_phone(
+    cfg: tauri::State<'_, Arc<Config>>,
+    pair: tauri::State<'_, Arc<PairState>>,
+) -> Result<String, String> {
+    let host = pairing::detect_host()
+        .ok_or("Could not work out this PC's address. Is Tailscale running?")?;
+    let wav = pairing::pairing_wav(&cfg, &pair, &host, 3);
+    std::thread::spawn(move || {
+        let _ = pairing::play_wav(&wav);
+    });
+    Ok(format!(
+        "Playing the pairing sound for {host}. Hold the phone near the speakers. The code works once, for 2 minutes."
+    ))
+}
+
 fn main() {
     let cfg = Arc::new(Config::load_or_create().expect("could not load or create config"));
+    let pair = Arc::new(PairState::new());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -37,7 +54,8 @@ fn main() {
             None,
         ))
         .manage(cfg.clone())
-        .invoke_handler(tauri::generate_handler![info])
+        .manage(pair.clone())
+        .invoke_handler(tauri::generate_handler![info, pair_phone])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -46,16 +64,17 @@ fn main() {
 
             let exec = Arc::new(SystemExecutor { apps: cfg.apps.clone() });
             let c = cfg.clone();
+            let p = pair.clone();
             tauri::async_runtime::spawn(async move {
                 match tokio::net::TcpListener::bind((c.bind.as_str(), c.port)).await {
                     Ok(listener) => {
-                        let _ = server::serve(listener, c, exec).await;
+                        let _ = server::serve(listener, c, exec, p).await;
                     }
                     Err(e) => eprintln!("cannot listen on port {}: {e}", c.port),
                 }
             });
 
-            let show = MenuItem::with_id(app, "show", "Pairing info", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "Pair a phone / info", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit VoiceDeck", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &quit])?;
             TrayIconBuilder::new()

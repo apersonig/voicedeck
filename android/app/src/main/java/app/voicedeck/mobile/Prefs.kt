@@ -1,6 +1,7 @@
 package app.voicedeck.mobile
 
 import android.content.Context
+import org.json.JSONObject
 
 /** Settings stored privately inside the app's own storage. */
 class Prefs(ctx: Context) {
@@ -37,6 +38,21 @@ class Prefs(ctx: Context) {
     var phrases: List<String>
         get() = (sp.getString("phrases", "") ?: "").split('\n').filter { it.isNotBlank() }
         set(v) = sp.edit().putString("phrases", v.joinToString("\n")).apply()
+
+    /** Token per host, filled in by pairing so each OS of a dual-boot PC can have its own. */
+    var peers: Map<String, String>
+        get() = runCatching {
+            val o = JSONObject(sp.getString("peers", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { o.getString(it) }
+        }.getOrDefault(emptyMap())
+        set(v) = sp.edit().putString("peers", JSONObject(v).toString()).apply()
+
+    fun tokenFor(host: String): String = peers[host] ?: token
+
+    fun addPeer(host: String, tok: String) {
+        peers = peers + (host to tok)
+        if (host !in hostList()) hosts = (hostList() + host).joinToString(", ")
+    }
 
     fun hostList(): List<String> =
         hosts.split(',', ';', ' ', '\n').map { it.trim() }.filter { it.isNotEmpty() }

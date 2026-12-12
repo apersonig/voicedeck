@@ -14,7 +14,8 @@ Audio never leaves the phone. Only the recognised command text is sent, and only
 | `desktop/core` (parser, config, WebSocket server, auth) | Unit and integration tests pass (`cargo test`) on Linux |
 | Windows and macOS action code in `desktop/core/src/actions.rs` | Written, **not compiled or run** on those systems |
 | `desktop/app` (Tauri tray shell) | Written, **not compiled** |
-| `android/` mic-off decision logic (`MicLogic.kt`) | Compiled and checked with kotlinc |
+| `android/` mic-off logic (`MicLogic.kt`) and sound decoder (`Modem.kt`) | Compiled and checked with kotlinc; decoder verified against sound made by the Rust encoder |
+| Pairing server side and sound encoder | Unit and integration tests pass; playing the sound through real speakers is untested |
 | Rest of the Android app | Written, **not compiled or run** |
 
 Expect a few small build errors on the first compile. Paste them back and they are quick to fix.
@@ -41,7 +42,23 @@ Windows: "sleep computer" will hibernate instead if hibernation is enabled. Run 
 
 ## 2. Reaching the PC from the phone (dual boot)
 
-Install Tailscale on the phone and on both the Windows and macOS installs. Each OS shows up as its own machine, for example `desk-win` and `desk-mac`. In the phone app, enter both names in "PC hosts". The phone tries them in turn and connects to whichever OS is booted. The token is the same file-based secret on each OS, so copy the token from each (they are generated separately).
+Install Tailscale on the phone and on both the Windows and macOS installs. Each OS shows up as its own machine with its own address.
+
+### Pairing by sound (easiest)
+
+1. On the phone, open VoiceDeck and tap **Pair by sound**.
+2. On the PC, open the VoiceDeck window (tray icon, "Pair a phone / info") and press **Pair a phone by sound**. Keep the PC volume up and the phone near the speakers.
+3. The PC plays about 10 seconds of data tones (3 repeats). The phone decodes them, connects, and saves the PC's address and token.
+
+Do this once on Windows and once on macOS. The phone keeps a separate token per PC, and the hosts list fills itself in.
+
+The sound carries the PC's address, port and a **one-time code**, not the token. The code works once, expires after 2 minutes, and is cancelled after 3 wrong guesses. The phone then trades it for the real token over the network. Someone who records the sound can only use it if they beat your phone to it within those 2 minutes.
+
+If it does not work: raise the PC volume, move the phone closer, and check that Tailscale is on for both. You can listen to the sound with `cargo run --example pair_wav -- out.wav` in `desktop/core`.
+
+### Manual setup
+
+Enter the machine names (for example `desk-win, desk-mac`) in "PC hosts" and the token from the PC window. The single token field is used for any host that has not been paired.
 
 Traffic travels inside the Tailscale tunnel, which is encrypted. The WebSocket itself is plain `ws://`, so do not use this over untrusted Wi-Fi without Tailscale. To refuse non-tailnet connections entirely, set `bind` in the config to the machine's Tailscale IP.
 
@@ -91,6 +108,8 @@ JSON text frames over WebSocket, port 8765 by default.
 phone -> pc   {"type":"hello","token":"...","device":"Pixel 8"}      first frame, within 5 s
 pc -> phone   {"type":"welcome","os":"windows","phrases":["pause", ...]}
               {"type":"error","message":"unauthorized"}               then the connection closes
+phone -> pc   {"type":"pair","code":"73c7f11f67","device":"Pixel 8"}     instead of hello, only while a code is pending
+pc -> phone   {"type":"paired","token":"...","os":"windows"}
 phone -> pc   {"type":"command","id":7,"text":"pause"}
 pc -> phone   {"type":"result","id":7,"ok":true,"message":"Play/pause"}
 ```

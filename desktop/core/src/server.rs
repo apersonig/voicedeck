@@ -1,11 +1,15 @@
 //! WebSocket server. Protocol (JSON text frames):
 //!
-//! phone -> desktop  {"type":"hello","token":"...","device":"pixel"}   (must be first, within 5 s)
+//! phone -> desktop  {"type":"hello","token":"...","device":"pixel"}   (first frame, within 5 s)
 //! desktop -> phone  {"type":"welcome","os":"windows","phrases":[...]}  or  {"type":"error","message":"..."}
 //! phone -> desktop  {"type":"command","id":7,"text":"pause"}
 //! desktop -> phone  {"type":"result","id":7,"ok":true,"message":"Play/pause"}
+//!
+//! Pairing (first frame instead of hello, only while a pairing code is pending):
+//! phone -> desktop  {"type":"pair","code":"<10 hex>","device":"pixel"}
+//! desktop -> phone  {"type":"paired","token":"...","os":"windows"}  or  {"type":"error",...}
 
-use crate::{actions::Executor, commands, config::Config};
+use crate::{actions::Executor, commands, config::Config, pairing::PairState};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -22,8 +26,8 @@ pub fn os_name() -> &'static str {
     }
 }
 
-fn token_matches(a: &str, b: &str) -> bool {
-    // Constant-time comparison so response timing does not leak the token.
+pub(crate) fn token_matches(a: &str, b: &str) -> bool {
+    // Constant-time comparison so response timing does not leak the secret.
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut diff = (a.len() ^ b.len()) as u8;
     for i in 0..a.len().min(b.len()) {
@@ -36,12 +40,13 @@ pub async fn serve(
     listener: TcpListener,
     cfg: Arc<Config>,
     exec: Arc<dyn Executor>,
+    pair: Arc<PairState>,
 ) -> std::io::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
-        let (cfg, exec) = (cfg.clone(), exec.clone());
+        let (cfg, exec, pair) = (cfg.clone(), exec.clone(), pair.clone());
         tokio::spawn(async move {
-            let _ = handle(stream, cfg, exec).await;
+            let _ = handle(stream, cfg, exec, pair).await;
         });
     }
 }
@@ -50,21 +55,37 @@ async fn handle(
     stream: tokio::net::TcpStream,
     cfg: Arc<Config>,
     exec: Arc<dyn Executor>,
+    pair: Arc<PairState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut ws = accept_async(stream).await?;
 
-    // Authenticate: first frame must be a valid hello.
     let first = timeout(Duration::from_secs(5), ws.next()).await.ok().flatten();
-    let authed = match first {
-        Some(Ok(Message::Text(t))) => serde_json::from_str::<Value>(t.as_str())
-            .ok()
-            .filter(|v| v["type"] == "hello")
-            .and_then(|v| v["token"].as_str().map(|s| token_matches(s, &cfg.token)))
-            .unwrap_or(false),
-        _ => false,
+    let first: Option<Value> = match first {
+        Some(Ok(Message::Text(t))) => serde_json::from_str(t.as_str()).ok(),
+        _ => None,
     };
+
+    // Pairing: swap a valid one-time code for the token, then hang up.
+    if let Some(v) = first.as_ref().filter(|v| v["type"] == "pair") {
+        let ok = v["code"].as_str().map(|c| pair.redeem(c)).unwrap_or(false);
+        let reply = if ok {
+            json!({"type":"paired","token":cfg.token,"os":os_name()})
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
+            json!({"type":"error","message":"bad or expired pairing code"})
+        };
+        ws.send(Message::text(reply.to_string())).await?;
+        ws.close(None).await?;
+        return Ok(());
+    }
+
+    let authed = first
+        .as_ref()
+        .filter(|v| v["type"] == "hello")
+        .and_then(|v| v["token"].as_str().map(|s| token_matches(s, &cfg.token)))
+        .unwrap_or(false);
     if !authed {
-        tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
+        tokio::time::sleep(Duration::from_secs(1)).await;
         ws.send(Message::text(json!({"type":"error","message":"unauthorized"}).to_string()))
             .await?;
         ws.close(None).await?;

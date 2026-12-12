@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +80,10 @@ private fun Screen() {
     var token by remember { mutableStateOf(prefs.token) }
     var wake by remember { mutableStateOf(prefs.wake) }
     var remind by remember { mutableStateOf(prefs.remindMinutes.toString()) }
+
+    LaunchedEffect(ui.pairStatus) {
+        if (ui.pairStatus.startsWith("Paired")) hosts = prefs.hosts
+    }
 
     val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
 
@@ -140,6 +145,21 @@ private fun Screen() {
         }
 
         Text("Connection", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp))
+        OutlinedButton(onClick = {
+            val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
+            } else {
+                PairBridge.start(ctx)
+            }
+        }) { Text("Pair by sound") }
+        Text(
+            ui.pairStatus.ifEmpty { "Tap this, then press \"Pair a phone by sound\" in the PC app and hold the phone near its speakers." },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
+        )
         Field("PC hosts (comma separated)", hosts, { hosts = it }, hint = "e.g. desk-win, desk-mac")
         Field("Port", port, { port = it }, keyboard = KeyboardType.Number)
         Field("Token", token, { token = it }, secret = true)

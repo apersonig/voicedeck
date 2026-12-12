@@ -51,7 +51,18 @@ fn keys(k: Key, times: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Keeps helper processes from flashing a console window on Windows.
+pub fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 fn run(cmd: &mut Command) -> Result<(), String> {
+    quiet(cmd);
     let status = cmd.status().map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())

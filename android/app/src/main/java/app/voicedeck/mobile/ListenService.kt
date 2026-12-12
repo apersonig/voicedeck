@@ -233,6 +233,8 @@ class ListenService : Service() {
             if (peak > 0) lastNonZeroAt = now
         }
 
+        override fun onSamples(buf: ShortArray, n: Int) = PairBridge.feed(buf, n)
+
         override fun onRecording(sessionId: Int) {
             this@ListenService.sessionId = sessionId
             val now = SystemClock.elapsedRealtime()
