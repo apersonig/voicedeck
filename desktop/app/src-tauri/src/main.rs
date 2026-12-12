@@ -1,0 +1,87 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use deck_core::{server, Config, SystemExecutor};
+use serde::Serialize;
+use std::sync::Arc;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    Manager, WindowEvent,
+};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+#[derive(Serialize)]
+struct Info {
+    os: &'static str,
+    port: u16,
+    token: String,
+    config_path: String,
+}
+
+#[tauri::command]
+fn info(cfg: tauri::State<'_, Arc<Config>>) -> Info {
+    Info {
+        os: server::os_name(),
+        port: cfg.port,
+        token: cfg.token.clone(),
+        config_path: Config::path().display().to_string(),
+    }
+}
+
+fn main() {
+    let cfg = Arc::new(Config::load_or_create().expect("could not load or create config"));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .manage(cfg.clone())
+        .invoke_handler(tauri::generate_handler![info])
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let _ = app.autolaunch().enable();
+
+            let exec = Arc::new(SystemExecutor { apps: cfg.apps.clone() });
+            let c = cfg.clone();
+            tauri::async_runtime::spawn(async move {
+                match tokio::net::TcpListener::bind((c.bind.as_str(), c.port)).await {
+                    Ok(listener) => {
+                        let _ = server::serve(listener, c, exec).await;
+                    }
+                    Err(e) => eprintln!("cannot listen on port {}: {e}", c.port),
+                }
+            });
+
+            let show = MenuItem::with_id(app, "show", "Pairing info", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit VoiceDeck", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &quit])?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().expect("missing icon").clone())
+                .tooltip("VoiceDeck")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window keeps the server running in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running VoiceDeck");
+}

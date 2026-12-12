@@ -1,0 +1,300 @@
+package app.voicedeck.mobile
+
+import android.Manifest
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+
+/**
+ * Runs 24/7 as a foreground service: listens, forwards commands to the PC,
+ * and watches the microphone so it can buzz you when it has been turned off.
+ */
+class ListenService : Service() {
+    companion object {
+        const val ACTION_START = "app.voicedeck.mobile.START"
+        const val ACTION_RELOAD = "app.voicedeck.mobile.RELOAD"
+        const val ACTION_STOP = "app.voicedeck.mobile.STOP"
+
+        fun start(ctx: Context) {
+            ContextCompat.startForegroundService(
+                ctx, Intent(ctx, ListenService::class.java).setAction(ACTION_START),
+            )
+        }
+
+        fun reload(ctx: Context) {
+            ctx.startService(Intent(ctx, ListenService::class.java).setAction(ACTION_RELOAD))
+        }
+
+        fun stop(ctx: Context) {
+            ctx.startService(Intent(ctx, ListenService::class.java).setAction(ACTION_STOP))
+        }
+    }
+
+    private lateinit var prefs: Prefs
+    private val main = Handler(Looper.getMainLooper())
+    private val judge = MicJudge()
+    private val policy = AlertPolicy()
+
+    private var engine: VoiceEngine? = null
+    private var link: DeskLink? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var started = false
+    private var offStreak = 0
+
+    @Volatile private var sessionId = -1
+    @Volatile private var lastFrameAt = 0L
+    @Volatile private var lastNonZeroAt = 0L
+    @Volatile private var recorderFailing = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!started) return
+            checkMic()
+            main.postDelayed(this, 2000)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        Notifier.createChannels(this)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                prefs.wantListening = false
+                shutdown()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_RELOAD -> {
+                promote()
+                stopPipeline()
+                startPipeline()
+            }
+            else -> { // START, or a restart by the system (null intent)
+                prefs.wantListening = true
+                promote()
+                startPipeline()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        shutdown()
+        super.onDestroy()
+    }
+
+    private fun hasMicPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Must be called within a few seconds of every start command. */
+    private fun promote() {
+        val note = Notifier.ongoing(this, statusLine())
+        val preferred = if (hasMicPermission()) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        try {
+            ServiceCompat.startForeground(this, Notifier.ONGOING_ID, note, preferred)
+        } catch (e: Exception) {
+            try {
+                ServiceCompat.startForeground(this, Notifier.ONGOING_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } catch (e2: Exception) {
+                Bus.update { it.copy(error = "Android would not start the service: ${e2.message}") }
+                Notifier.startPrompt(this, "Tap to start listening.")
+                stopSelf()
+            }
+        }
+    }
+
+    private fun startPipeline() {
+        if (started) return
+        started = true
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "voicedeck:listen")
+            .apply { setReferenceCounted(false); acquire() }
+        Bus.update { it.copy(running = true, error = "", modelReady = true, stage = "Starting") }
+
+        link = DeskLink(prefs, linkCallback).also { it.start() }
+
+        Thread({
+            val dir = ModelStore.prepare(this)
+            main.post {
+                if (!started) return@post
+                if (dir == null) {
+                    Bus.update { it.copy(modelReady = false, stage = "Speech model missing") }
+                } else {
+                    engine = VoiceEngine(dir, prefs.wake, prefs.phrases, engineCallback).also { it.start() }
+                }
+            }
+        }, "model-prep").start()
+
+        main.post(tick)
+    }
+
+    private fun stopPipeline() {
+        started = false
+        main.removeCallbacks(tick)
+        engine?.stop(); engine = null
+        link?.stop(); link = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        offStreak = 0
+        sessionId = -1
+        recorderFailing = false
+    }
+
+    private fun shutdown() {
+        stopPipeline()
+        Notifier.clearMicAlert(this)
+        Bus.update { UiState() }
+    }
+
+    // ---- microphone watchdog -------------------------------------------------------------
+
+    private fun checkMic() {
+        val now = SystemClock.elapsedRealtime()
+        val am = getSystemService(AudioManager::class.java)
+        val sid = sessionId
+        val silenced = sid != -1 && am.activeRecordingConfigurations.any {
+            it.clientAudioSessionId == sid && it.isClientSilenced
+        }
+        val flowing = now - lastFrameAt < 2500
+        val zerosMs = if (flowing) now - lastNonZeroAt else 0L
+
+        val reason = judge.reason(
+            MicJudge.Inputs(hasMicPermission(), am.isMicrophoneMute, silenced, zerosMs, recorderFailing),
+        )
+        offStreak = if (reason != null) offStreak + 1 else 0
+        val off = offStreak >= 2 // two checks in a row, so a blip does not buzz the phone
+
+        Bus.update {
+            it.copy(
+                mic = if (off) MicState.OFF else if (reason == null) MicState.OK else it.mic,
+                micReason = if (off) reason.orEmpty() else "",
+            )
+        }
+
+        when (policy.next(now, off, prefs.remindMinutes * 60_000L)) {
+            AlertPolicy.Action.ALERT -> {
+                Notifier.micAlert(this, reason ?: "The microphone is off")
+                vibrate(longArrayOf(0, 500, 200, 500, 200, 500))
+            }
+            AlertPolicy.Action.CLEAR -> Notifier.clearMicAlert(this)
+            AlertPolicy.Action.NONE -> {}
+        }
+        refreshOngoing()
+    }
+
+    // ---- callbacks ------------------------------------------------------------------------
+
+    private val engineCallback = object : VoiceEngine.Callback {
+        override fun onStage(text: String) = Bus.update { it.copy(stage = text) }
+
+        override fun onWoke() = vibrate(longArrayOf(0, 40))
+
+        override fun onHeard(text: String) = Bus.update { it.copy(lastHeard = text) }
+
+        override fun onCommand(text: String) {
+            if (link?.send(text) != true) {
+                Bus.update { it.copy(lastResult = "PC not connected") }
+                vibrate(longArrayOf(0, 60, 80, 60))
+            }
+        }
+
+        override fun onFrame(peak: Int) {
+            val now = SystemClock.elapsedRealtime()
+            lastFrameAt = now
+            if (peak > 0) lastNonZeroAt = now
+        }
+
+        override fun onRecording(sessionId: Int) {
+            this@ListenService.sessionId = sessionId
+            val now = SystemClock.elapsedRealtime()
+            lastFrameAt = now
+            lastNonZeroAt = now
+            recorderFailing = false
+            Bus.update { it.copy(error = "") }
+        }
+
+        override fun onRecorderError(message: String) {
+            recorderFailing = true
+            Bus.update { it.copy(error = message) }
+        }
+    }
+
+    private val linkCallback = object : DeskLink.Callback {
+        override fun onState(state: LinkState, host: String) {
+            Bus.update { it.copy(link = state, linkHost = host) }
+        }
+
+        override fun onPhrases(phrases: List<String>) {
+            prefs.phrases = phrases
+            engine?.setPhrases(phrases)
+        }
+
+        override fun onResult(ok: Boolean, message: String) {
+            Bus.update { it.copy(lastResult = message) }
+            if (!ok) vibrate(longArrayOf(0, 60, 80, 60))
+        }
+
+        override fun onNotice(message: String) {
+            Bus.update { it.copy(lastResult = message) }
+        }
+    }
+
+    // ---- helpers --------------------------------------------------------------------------
+
+    private fun statusLine(): String {
+        val s = Bus.state.value
+        val mic = if (s.mic == MicState.OFF) "MIC OFF" else "Listening"
+        val pc = when (s.link) {
+            LinkState.CONNECTED -> "PC connected"
+            LinkState.CONNECTING -> "connecting to PC"
+            LinkState.OFFLINE -> "PC offline"
+        }
+        return "$mic · $pc"
+    }
+
+    private fun refreshOngoing() {
+        getSystemService(NotificationManager::class.java)
+            .notify(Notifier.ONGOING_ID, Notifier.ongoing(this, statusLine()))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibrate(pattern: LongArray) {
+        val v: Vibrator = if (Build.VERSION.SDK_INT >= 31) {
+            getSystemService(VibratorManager::class.java).defaultVibrator
+        } else {
+            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+        // USAGE_ALARM so the buzz still happens in silent mode.
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        v.vibrate(VibrationEffect.createWaveform(pattern, -1), attrs)
+    }
+}

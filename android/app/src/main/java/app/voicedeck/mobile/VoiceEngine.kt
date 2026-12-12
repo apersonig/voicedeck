@@ -1,0 +1,204 @@
+package app.voicedeck.mobile
+
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import org.vosk.LibVosk
+import org.vosk.LogLevel
+import org.vosk.Model
+import org.vosk.Recognizer
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * Offline listening loop: wake phrase, then one command.
+ *
+ * Both stages use Vosk with a restricted grammar, so only the wake phrase and the
+ * known command phrases can ever be recognised. Audio never leaves the phone;
+ * only the recognised text is sent to the PC.
+ */
+class VoiceEngine(
+    private val modelDir: File,
+    wakePhrase: String,
+    initialPhrases: List<String>,
+    private val cb: Callback,
+) {
+    interface Callback {
+        fun onStage(text: String)
+        fun onWoke()
+        fun onHeard(text: String)
+        fun onCommand(text: String)
+        fun onFrame(peak: Int)
+        fun onRecording(sessionId: Int)
+        fun onRecorderError(message: String)
+    }
+
+    private val wake = wakePhrase.trim().lowercase().ifEmpty { "hey computer" }
+
+    @Volatile private var phrases: List<String> = initialPhrases.ifEmpty { DEFAULT_PHRASES }
+    @Volatile private var dirty = false
+    @Volatile private var running = false
+    private var thread: Thread? = null
+
+    fun start() {
+        running = true
+        thread = Thread({ loop() }, "voice-engine").also { it.start() }
+    }
+
+    fun stop() {
+        running = false
+        thread?.interrupt()
+        thread = null
+    }
+
+    fun setPhrases(p: List<String>) {
+        if (p.isEmpty()) return
+        phrases = p
+        dirty = true
+    }
+
+    private fun loop() {
+        var model: Model? = null
+        try {
+            LibVosk.setLogLevel(LogLevel.WARNINGS)
+            cb.onStage("Loading speech model")
+            model = Model(modelDir.absolutePath)
+            while (running) {
+                openAndCapture(model)
+                if (running) Thread.sleep(3000)
+            }
+        } catch (_: InterruptedException) {
+            // stopping
+        } catch (t: Throwable) {
+            cb.onRecorderError("Speech engine failed: ${t.message}")
+        } finally {
+            model?.close()
+        }
+    }
+
+    private fun openAndCapture(model: Model) {
+        var rec: AudioRecord? = null
+        try {
+            val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            rec = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, RATE / 2) * 2,
+            )
+            check(rec.state == AudioRecord.STATE_INITIALIZED) { "microphone not available" }
+            rec.startRecording()
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "microphone did not start" }
+            cb.onRecording(rec.audioSessionId)
+            capture(rec, model)
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            cb.onRecorderError(e.message ?: "microphone unavailable")
+        } finally {
+            try { rec?.stop() } catch (_: Exception) {}
+            rec?.release()
+        }
+    }
+
+    private fun capture(rec: AudioRecord, model: Model) {
+        var wakeRec = Recognizer(model, RATE.toFloat(), wakeGrammar())
+        var cmdRec = Recognizer(model, RATE.toFloat(), commandGrammar())
+        var listening = false
+        var deadline = 0L
+        val buf = ShortArray(RATE / 10) // 100 ms
+        val waiting = "Waiting for \"$wake\""
+        cb.onStage(waiting)
+        try {
+            while (running) {
+                val n = rec.read(buf, 0, buf.size)
+                if (n < 0) {
+                    cb.onRecorderError("Audio read error $n")
+                    return
+                }
+                if (n == 0) continue
+                cb.onFrame(peak(buf, n))
+
+                if (dirty) {
+                    dirty = false
+                    wakeRec.close(); cmdRec.close()
+                    wakeRec = Recognizer(model, RATE.toFloat(), wakeGrammar())
+                    cmdRec = Recognizer(model, RATE.toFloat(), commandGrammar())
+                }
+
+                val now = SystemClock.elapsedRealtime()
+                if (!listening) {
+                    if (wakeRec.acceptWaveForm(buf, n)) {
+                        val t = clean(JSONObject(wakeRec.result).optString("text"))
+                        if (t.isNotEmpty()) {
+                            cb.onHeard(t)
+                            if (t == wake) {
+                                listening = true
+                                deadline = now + COMMAND_WINDOW_MS
+                                cmdRec.reset()
+                                cb.onWoke()
+                                cb.onStage("Listening for a command")
+                            } else if (t.startsWith("$wake ")) {
+                                cb.onCommand(t.removePrefix("$wake "))
+                            }
+                        }
+                    }
+                } else {
+                    var heard = ""
+                    if (cmdRec.acceptWaveForm(buf, n)) {
+                        heard = clean(JSONObject(cmdRec.result).optString("text"))
+                    }
+                    if (heard.isNotEmpty()) {
+                        cb.onHeard(heard)
+                        cb.onCommand(heard)
+                        listening = false
+                        wakeRec.reset()
+                        cb.onStage(waiting)
+                    } else if (now > deadline) {
+                        listening = false
+                        wakeRec.reset()
+                        cb.onStage(waiting)
+                    }
+                }
+            }
+        } finally {
+            wakeRec.close()
+            cmdRec.close()
+        }
+    }
+
+    private fun wakeGrammar(): String {
+        val list = ArrayList<String>()
+        list += wake
+        phrases.forEach { list += "$wake $it" }
+        list += "[unk]"
+        return JSONArray(list).toString()
+    }
+
+    private fun commandGrammar(): String = JSONArray(phrases + "[unk]").toString()
+
+    private fun clean(s: String) = s.replace("[unk]", " ").trim().replace(Regex("\\s+"), " ")
+
+    private fun peak(b: ShortArray, n: Int): Int {
+        var p = 0
+        for (i in 0 until n) p = maxOf(p, abs(b[i].toInt()))
+        return p
+    }
+
+    companion object {
+        const val RATE = 16000
+        const val COMMAND_WINDOW_MS = 6000L
+
+        /** Used until the PC has sent its own list. Mirrors the desktop's built-ins. */
+        val DEFAULT_PHRASES = listOf(
+            "play", "pause", "resume", "play pause", "next", "next track", "skip",
+            "previous", "previous track", "go back", "volume up", "louder", "volume down",
+            "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
+            "sleep computer", "show desktop", "screenshot",
+        )
+    }
+}

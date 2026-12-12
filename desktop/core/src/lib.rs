@@ -1,0 +1,12 @@
+//! VoiceDeck desktop core: config, command parsing, OS actions and the
+//! WebSocket server the phone connects to. No UI code lives here so it can be
+//! tested on any OS.
+
+pub mod actions;
+pub mod commands;
+pub mod config;
+pub mod server;
+
+pub use actions::{Executor, SystemExecutor};
+pub use commands::{parse, phrases, Action};
+pub use config::Config;

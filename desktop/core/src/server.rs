@@ -1,0 +1,109 @@
+//! WebSocket server. Protocol (JSON text frames):
+//!
+//! phone -> desktop  {"type":"hello","token":"...","device":"pixel"}   (must be first, within 5 s)
+//! desktop -> phone  {"type":"welcome","os":"windows","phrases":[...]}  or  {"type":"error","message":"..."}
+//! phone -> desktop  {"type":"command","id":7,"text":"pause"}
+//! desktop -> phone  {"type":"result","id":7,"ok":true,"message":"Play/pause"}
+
+use crate::{actions::Executor, commands, config::Config};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+use tokio::{net::TcpListener, time::timeout};
+use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+pub fn os_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+fn token_matches(a: &str, b: &str) -> bool {
+    // Constant-time comparison so response timing does not leak the token.
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().min(b.len()) {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    cfg: Arc<Config>,
+    exec: Arc<dyn Executor>,
+) -> std::io::Result<()> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let (cfg, exec) = (cfg.clone(), exec.clone());
+        tokio::spawn(async move {
+            let _ = handle(stream, cfg, exec).await;
+        });
+    }
+}
+
+async fn handle(
+    stream: tokio::net::TcpStream,
+    cfg: Arc<Config>,
+    exec: Arc<dyn Executor>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut ws = accept_async(stream).await?;
+
+    // Authenticate: first frame must be a valid hello.
+    let first = timeout(Duration::from_secs(5), ws.next()).await.ok().flatten();
+    let authed = match first {
+        Some(Ok(Message::Text(t))) => serde_json::from_str::<Value>(t.as_str())
+            .ok()
+            .filter(|v| v["type"] == "hello")
+            .and_then(|v| v["token"].as_str().map(|s| token_matches(s, &cfg.token)))
+            .unwrap_or(false),
+        _ => false,
+    };
+    if !authed {
+        tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
+        ws.send(Message::text(json!({"type":"error","message":"unauthorized"}).to_string()))
+            .await?;
+        ws.close(None).await?;
+        return Ok(());
+    }
+
+    let welcome = json!({"type":"welcome","os":os_name(),"phrases":commands::phrases(&cfg)});
+    ws.send(Message::text(welcome.to_string())).await?;
+
+    while let Some(msg) = ws.next().await {
+        let msg = msg?;
+        let Message::Text(text) = msg else {
+            if msg.is_close() {
+                break;
+            }
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        if v["type"] != "command" {
+            continue;
+        }
+        let id = v["id"].clone();
+        let spoken = v["text"].as_str().unwrap_or("");
+        let reply = match commands::parse(spoken, &cfg) {
+            None => json!({"type":"result","id":id,"ok":false,"message":format!("Not a command: {spoken}")}),
+            Some(action) => {
+                let exec = exec.clone();
+                let outcome = tokio::task::spawn_blocking(move || exec.run(&action))
+                    .await
+                    .unwrap_or_else(|_| Err("action crashed".into()));
+                match outcome {
+                    Ok(m) => json!({"type":"result","id":id,"ok":true,"message":m}),
+                    Err(m) => json!({"type":"result","id":id,"ok":false,"message":m}),
+                }
+            }
+        };
+        ws.send(Message::text(reply.to_string())).await?;
+    }
+    Ok(())
+}

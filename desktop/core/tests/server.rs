@@ -1,0 +1,77 @@
+use deck_core::{server, Action, Config, Executor};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<Action>>);
+impl Executor for Recorder {
+    fn run(&self, a: &Action) -> Result<String, String> {
+        self.0.lock().unwrap().push(a.clone());
+        Ok("done".into())
+    }
+}
+
+async fn start() -> (String, Arc<Config>, Arc<Recorder>) {
+    let mut cfg = Config::generate();
+    cfg.apps.clear();
+    cfg.apps.insert("notepad".into(), "notepad".into());
+    let cfg = Arc::new(cfg);
+    let rec = Arc::new(Recorder::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(server::serve(listener, cfg.clone(), rec.clone()));
+    (url, cfg, rec)
+}
+
+async fn next_json<S>(ws: &mut S) -> Value
+where
+    S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    loop {
+        match ws.next().await.unwrap().unwrap() {
+            Message::Text(t) => return serde_json::from_str(t.as_str()).unwrap(),
+            _ => continue,
+        }
+    }
+}
+
+#[tokio::test]
+async fn good_token_gets_phrases_and_can_run_commands() {
+    let (url, cfg, rec) = start().await;
+    let (mut ws, _) = connect_async(&url).await.unwrap();
+    ws.send(Message::text(json!({"type":"hello","token":cfg.token}).to_string()))
+        .await
+        .unwrap();
+    let welcome = next_json(&mut ws).await;
+    assert_eq!(welcome["type"], "welcome");
+    assert!(welcome["phrases"].as_array().unwrap().iter().any(|p| p == "open notepad"));
+
+    ws.send(Message::text(json!({"type":"command","id":1,"text":"Pause"}).to_string()))
+        .await
+        .unwrap();
+    let r = next_json(&mut ws).await;
+    assert_eq!((r["id"].clone(), r["ok"].clone()), (json!(1), json!(true)));
+
+    ws.send(Message::text(json!({"type":"command","id":2,"text":"format c drive"}).to_string()))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await["ok"], json!(false));
+    assert_eq!(*rec.0.lock().unwrap(), vec![Action::PlayPause]);
+}
+
+#[tokio::test]
+async fn bad_token_is_rejected_and_nothing_runs() {
+    let (url, _cfg, rec) = start().await;
+    let (mut ws, _) = connect_async(&url).await.unwrap();
+    ws.send(Message::text(json!({"type":"hello","token":"wrong"}).to_string()))
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "error");
+    let _ = ws
+        .send(Message::text(json!({"type":"command","id":1,"text":"pause"}).to_string()))
+        .await;
+    assert!(rec.0.lock().unwrap().is_empty());
+}

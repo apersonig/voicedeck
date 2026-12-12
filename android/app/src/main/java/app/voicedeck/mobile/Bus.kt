@@ -1,0 +1,29 @@
+package app.voicedeck.mobile
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class MicState { UNKNOWN, OK, OFF }
+enum class LinkState { OFFLINE, CONNECTING, CONNECTED }
+
+data class UiState(
+    val running: Boolean = false,
+    val mic: MicState = MicState.UNKNOWN,
+    val micReason: String = "",
+    val link: LinkState = LinkState.OFFLINE,
+    val linkHost: String = "",
+    val stage: String = "Stopped",
+    val lastHeard: String = "",
+    val lastResult: String = "",
+    val modelReady: Boolean = true,
+    val error: String = "",
+)
+
+/** Process-wide state shared by the service (writer) and the screen (reader). */
+object Bus {
+    val state = MutableStateFlow(UiState())
+
+    fun update(block: (UiState) -> UiState) {
+        state.update(block)
+    }
+}

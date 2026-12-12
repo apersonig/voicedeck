@@ -1,0 +1,43 @@
+package app.voicedeck.mobile
+
+import android.content.Context
+
+/** Settings stored privately inside the app's own storage. */
+class Prefs(ctx: Context) {
+    private val sp = ctx.applicationContext.getSharedPreferences("voicedeck", Context.MODE_PRIVATE)
+
+    /** One or more PC hosts, comma separated (e.g. your Windows and macOS Tailscale names). */
+    var hosts: String
+        get() = sp.getString("hosts", "") ?: ""
+        set(v) = sp.edit().putString("hosts", v).apply()
+
+    var port: Int
+        get() = sp.getInt("port", 8765)
+        set(v) = sp.edit().putInt("port", v).apply()
+
+    var token: String
+        get() = sp.getString("token", "") ?: ""
+        set(v) = sp.edit().putString("token", v).apply()
+
+    var wake: String
+        get() = sp.getString("wake", "hey computer") ?: "hey computer"
+        set(v) = sp.edit().putString("wake", v).apply()
+
+    /** Minutes between "mic is off" reminders while it stays off. 0 = remind once. */
+    var remindMinutes: Int
+        get() = sp.getInt("remind", 2)
+        set(v) = sp.edit().putInt("remind", v).apply()
+
+    /** True once the user pressed Start and has not pressed Stop. */
+    var wantListening: Boolean
+        get() = sp.getBoolean("want", false)
+        set(v) = sp.edit().putBoolean("want", v).apply()
+
+    /** Last command list received from the PC, so listening works before the first connect. */
+    var phrases: List<String>
+        get() = (sp.getString("phrases", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("phrases", v.joinToString("\n")).apply()
+
+    fun hostList(): List<String> =
+        hosts.split(',', ';', ' ', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+}

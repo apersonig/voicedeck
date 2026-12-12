@@ -1,0 +1,7 @@
+<resources>
+    <color name="launcher_bg">#182026</color>
+    <style name="Theme.VoiceDeck" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

@@ -1,0 +1,197 @@
+package app.voicedeck.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            VoiceDeckTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Screen()
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Recovers after a reboot, a crash or a revoked-then-restored permission.
+        if (Prefs(this).wantListening && !Bus.state.value.running) ListenService.start(this)
+    }
+}
+
+@Composable
+private fun Screen() {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    val ui by Bus.state.collectAsStateWithLifecycle()
+
+    var hosts by remember { mutableStateOf(prefs.hosts) }
+    var port by remember { mutableStateOf(prefs.port.toString()) }
+    var token by remember { mutableStateOf(prefs.token) }
+    var wake by remember { mutableStateOf(prefs.wake) }
+    var remind by remember { mutableStateOf(prefs.remindMinutes.toString()) }
+
+    val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+
+    fun save() {
+        prefs.hosts = hosts
+        prefs.port = port.toIntOrNull() ?: 8765
+        prefs.token = token.trim()
+        prefs.wake = wake.trim().lowercase().ifEmpty { "hey computer" }
+        prefs.remindMinutes = (remind.toIntOrNull() ?: 2).coerceIn(0, 60)
+        if (ui.running) ListenService.reload(ctx)
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+    ) {
+        Text("VoiceDeck", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            if (ui.running) "Running" else "Stopped",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Column(Modifier.padding(top = 12.dp)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            StatusRow("Microphone", micText(ui), bad = ui.mic == MicState.OFF)
+            StatusRow("PC", linkText(ui, prefs.hostList().isEmpty() || prefs.token.isEmpty()))
+            StatusRow("Now", ui.stage)
+            StatusRow("Last heard", ui.lastHeard.ifEmpty { "nothing yet" })
+            StatusRow("Last result", ui.lastResult.ifEmpty { "none" })
+            if (!ui.modelReady) {
+                StatusRow("Speech model", "Missing. Add it to app/src/main/assets/model and rebuild (see README).", bad = true)
+            }
+            if (ui.error.isNotEmpty()) StatusRow("Problem", ui.error, bad = true)
+        }
+
+        Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (ui.running) {
+                OutlinedButton(onClick = { ListenService.stop(ctx) }) { Text("Stop") }
+            } else {
+                Button(onClick = {
+                    save()
+                    ListenService.start(ctx)
+                }) { Text("Start listening") }
+            }
+            OutlinedButton(onClick = {
+                askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
+            }) { Text("Grant permissions") }
+        }
+
+        Text("Connection", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp))
+        Field("PC hosts (comma separated)", hosts, { hosts = it }, hint = "e.g. desk-win, desk-mac")
+        Field("Port", port, { port = it }, keyboard = KeyboardType.Number)
+        Field("Token", token, { token = it }, secret = true)
+
+        Text("Voice", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+        Field("Wake phrase", wake, { wake = it })
+        Field("Re-remind every N minutes when mic is off (0 = once)", remind, { remind = it }, keyboard = KeyboardType.Number)
+
+        Button(onClick = { save() }, modifier = Modifier.padding(top = 12.dp)) { Text("Save settings") }
+
+        Text("Keeping it alive", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")),
+                )
+            }) { Text("Battery: unrestricted") }
+            OutlinedButton(onClick = {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")),
+                )
+            }) { Text("App settings") }
+        }
+    }
+}
+
+private fun micText(ui: UiState) = when (ui.mic) {
+    MicState.UNKNOWN -> "Not checked yet"
+    MicState.OK -> "On"
+    MicState.OFF -> "OFF: ${ui.micReason}"
+}
+
+private fun linkText(ui: UiState, notConfigured: Boolean) = when {
+    notConfigured && !ui.running -> "Not configured"
+    ui.link == LinkState.CONNECTED -> "Connected to ${ui.linkHost}"
+    ui.link == LinkState.CONNECTING -> "Connecting to ${ui.linkHost}"
+    notConfigured -> "Not configured: set host and token"
+    else -> "Offline, retrying"
+}
+
+@Composable
+private fun StatusRow(label: String, value: String, bad: Boolean = false) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground,
+        )
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun Field(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    hint: String? = null,
+    keyboard: KeyboardType = KeyboardType.Text,
+    secret: Boolean = false,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        placeholder = hint?.let { { Text(it) } },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+    )
+}
