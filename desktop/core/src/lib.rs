@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod commands;
 pub mod config;
+pub mod model;
 pub mod modem;
 pub mod pairing;
 pub mod server;

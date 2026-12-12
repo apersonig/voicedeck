@@ -14,6 +14,8 @@ pub enum Action {
     ShowDesktop,
     Screenshot,
     CloseAll,
+    LoadModel,
+    UnloadModel,
     OpenApp(String),
 }
 
@@ -45,6 +47,9 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("show desktop", ShowDesktop),
         ("screenshot", Screenshot),
         ("close all windows", CloseAll),
+        ("load model", LoadModel),
+        ("unload model", UnloadModel),
+        ("model off", UnloadModel),
     ]
 }
 
@@ -100,6 +105,8 @@ mod tests {
         assert_eq!(parse("  please   next track ", &c), Some(Action::Next));
         assert_eq!(parse("Volume up, please!", &c), Some(Action::VolumeUp));
         assert_eq!(parse("Close all windows", &c), Some(Action::CloseAll));
+        assert_eq!(parse("load model", &c), Some(Action::LoadModel));
+        assert_eq!(parse("model off", &c), Some(Action::UnloadModel));
         assert_eq!(parse("make me a sandwich", &c), None);
     }
 

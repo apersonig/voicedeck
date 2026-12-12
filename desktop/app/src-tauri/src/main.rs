@@ -62,7 +62,7 @@ fn main() {
 
             let _ = app.autolaunch().enable();
 
-            let exec = Arc::new(SystemExecutor { apps: cfg.apps.clone() });
+            let exec = Arc::new(SystemExecutor::from_config(&cfg));
             let c = cfg.clone();
             let p = pair.clone();
             tauri::async_runtime::spawn(async move {

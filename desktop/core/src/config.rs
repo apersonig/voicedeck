@@ -15,6 +15,30 @@ pub struct Config {
     /// launched by voice. Windows: executable/URL. macOS: application name.
     #[serde(default)]
     pub apps: BTreeMap<String, String>,
+    /// Ollama model tag to load on "load model" (run `ollama pull <tag>` once first).
+    #[serde(default = "default_model")]
+    pub model: String,
+    #[serde(default = "default_ollama_url")]
+    pub ollama_url: String,
+    /// Played through the PC speakers when the model has finished loading.
+    #[serde(default = "default_ready_sound")]
+    pub ready_sound: String,
+}
+
+fn default_model() -> String {
+    "qwen2.5vl:7b".into()
+}
+
+fn default_ollama_url() -> String {
+    "http://127.0.0.1:11434".into()
+}
+
+fn default_ready_sound() -> String {
+    dirs::document_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("model.mp3")
+        .display()
+        .to_string()
 }
 
 impl Config {
@@ -29,6 +53,9 @@ impl Config {
             bind: "0.0.0.0".into(),
             token,
             apps: default_apps(),
+            model: default_model(),
+            ollama_url: default_ollama_url(),
+            ready_sound: default_ready_sound(),
         }
     }
 
@@ -92,6 +119,14 @@ fn default_apps() -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_config_without_model_fields_still_loads() {
+        let old = r#"{"port":8765,"bind":"0.0.0.0","token":"abc","apps":{}}"#;
+        let cfg: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(cfg.model, "qwen2.5vl:7b");
+        assert!(cfg.ready_sound.ends_with("model.mp3"));
+    }
 
     #[test]
     fn creates_then_reloads_same_token() {

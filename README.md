@@ -34,7 +34,7 @@ On first launch it creates a config file and generates a token, then sits in the
 
 Config location: `%APPDATA%\voicedeck\config.json` on Windows, `~/Library/Application Support/voicedeck/config.json` on macOS. Edit `apps` to choose what "open <name>" can launch. Only entries in that list can ever be launched.
 
-Built-in voice commands: play, pause, resume, next, previous, skip, volume up/down, louder, quieter, mute, unmute, lock, screen off, sleep computer, show desktop (Windows only), screenshot, close all windows (Windows only; apps with unsaved work still ask), and "open <app>".
+Built-in voice commands: play, pause, resume, next, previous, skip, volume up/down, louder, quieter, mute, unmute, lock, screen off, sleep computer, show desktop (Windows only), screenshot, close all windows (Windows only; apps with unsaved work still ask), load model, unload model (or model off), and "open <app>".
 
 macOS: the first time a key press is sent, grant the app Accessibility access in System Settings > Privacy & Security. Lock uses `pmset displaysleepnow`, which locks immediately only if "Require password after screen saver begins" is set to immediately.
 
@@ -61,6 +61,19 @@ If it does not work: raise the PC volume, move the phone closer, and check that 
 Enter the machine names (for example `desk-win, desk-mac`) in "PC hosts" and the token from the PC window. The single token field is used for any host that has not been paired.
 
 Traffic travels inside the Tailscale tunnel, which is encrypted. The WebSocket itself is plain `ws://`, so do not use this over untrusted Wi-Fi without Tailscale. To refuse non-tailnet connections entirely, set `bind` in the config to the machine's Tailscale IP.
+
+## Local AI model (on demand)
+
+The vision model stays out of GPU memory until you ask for it. It runs through [Ollama](https://ollama.com), which VoiceDeck talks to on this PC only.
+
+1. Install Ollama on the PC and run `ollama pull qwen2.5vl:7b` once (about 6 GB; fits an 8 GB graphics card such as an RTX 2070).
+2. Put your sound at `Documents\model.mp3`, or change `ready_sound` in the config file.
+3. Say **"hey computer, load model"**. VoiceDeck loads the model into the GPU and keeps it there. When loading finishes, `model.mp3` plays through the PC speakers. If the sound file is missing, loading still works and the phone shows a note.
+4. Say **"hey computer, unload model"** (or "model off") to free the GPU memory.
+
+Loading takes from a few seconds to about a minute. While it loads, other commands from the phone wait, and the phone shows the result when it is done. The config fields are `model`, `ollama_url` and `ready_sound`. Without these commands Ollama's own default would unload the model after 5 idle minutes; "load model" keeps it loaded until you unload it.
+
+This only loads and unloads the model. Letting it drive the screen is not built yet.
 
 ## 3. Android app
 

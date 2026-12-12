@@ -1,4 +1,4 @@
-use crate::commands::Action;
+use crate::{commands::Action, config::Config, model};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use std::{collections::BTreeMap, process::Command};
 
@@ -10,6 +10,16 @@ pub trait Executor: Send + Sync {
 
 pub struct SystemExecutor {
     pub apps: BTreeMap<String, String>,
+    pub model: model::ModelSettings,
+}
+
+impl SystemExecutor {
+    pub fn from_config(cfg: &Config) -> Self {
+        SystemExecutor {
+            apps: cfg.apps.clone(),
+            model: model::ModelSettings::from_config(cfg),
+        }
+    }
 }
 
 impl Executor for SystemExecutor {
@@ -28,6 +38,8 @@ impl Executor for SystemExecutor {
             ShowDesktop => show_desktop().map(|_| "Desktop shown".into()),
             Screenshot => screenshot().map(|_| "Screenshot taken".into()),
             CloseAll => close_all().map(|_| "Asked all windows to close".into()),
+            LoadModel => model::load(&self.model),
+            UnloadModel => model::unload(&self.model),
             OpenApp(name) => {
                 let target = self.apps.get(name).ok_or("unknown app")?;
                 open_app(target).map(|_| format!("Opened {name}"))
