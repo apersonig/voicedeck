@@ -25,6 +25,7 @@ pub struct SystemExecutor {
     tts_command: String,
     piper: Option<(String, String)>,
     speak_replies: bool,
+    agent_sass: bool,
     agent_settings: AgentSettings,
     /// For "do:" responses: the same config without custom prompts, so a prompt can't trigger itself.
     plain: Config,
@@ -42,6 +43,7 @@ impl SystemExecutor {
             tts_command: cfg.tts_command.trim().to_string(),
             plain: Config { custom: vec![], ..cfg.clone() },
             speak_replies: cfg.speak_replies,
+            agent_sass: cfg.agent_sass,
             // piper_exe may be left empty when `pip install piper-tts` put "piper" on the PATH.
             piper: (!cfg.piper_model.trim().is_empty()).then(|| {
                 let exe = cfg.piper_exe.trim();
@@ -100,7 +102,22 @@ impl SystemExecutor {
         }
         let deps = Arc::new(AgentDeps::real(&self.model, self.agent_settings.clone()));
         let hub = self.hub.clone();
-        self.agent.start(task.to_string(), deps, Arc::new(move |e| hub.send(e.to_json())))
+        let (sass, custom, piper) = (self.agent_sass, self.tts_command.clone(), self.piper.clone());
+        self.agent.start(
+            task.to_string(),
+            deps,
+            Arc::new(move |e| {
+                // Moving the mouse mid-task stops the agent, and it lets you know it noticed.
+                if sass && e.status == "stopped" && e.message.contains("moved the mouse") {
+                    let line = SASS[rand::random::<usize>() % SASS.len()];
+                    let (custom, piper) = (custom.clone(), piper.clone());
+                    std::thread::spawn(move || {
+                        let _ = speak(line, &custom, piper.as_ref());
+                    });
+                }
+                hub.send(e.to_json())
+            }),
+        )
     }
 }
 
@@ -266,6 +283,14 @@ fn speak_with(command: &str, text: &str) -> Result<(), String> {
     let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() { Ok(()) } else { Err(format!("tts_command exited with {status}")) }
 }
+
+const SASS: [&str; 5] = [
+    "Hey! I was using that.",
+    "Do you mind? I'm working here.",
+    "Rude. Fine, I'll stop.",
+    "Seriously? Hands off the mouse.",
+    "Wow. You could have just said stop.",
+];
 
 /// "lights off, volume thirty; show desktop" -> three commands.
 fn split_chain(text: &str) -> Vec<String> {

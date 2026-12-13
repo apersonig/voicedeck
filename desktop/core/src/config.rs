@@ -70,6 +70,9 @@ pub struct Config {
     /// Ask for approval before an agent task starts (speech can be misheard).
     #[serde(default = "default_true")]
     pub agent_confirm_start: bool,
+    /// The agent says something snippy out loud when you grab the mouse and stop it.
+    #[serde(default = "default_true")]
+    pub agent_sass: bool,
     /// Save each step's screenshot (with a red cross where it clicked) so you can check its aim.
     #[serde(default = "default_true")]
     pub agent_debug: bool,
@@ -135,6 +138,7 @@ impl Config {
             agent_max_steps: default_agent_max_steps(),
             agent_confirm_start: true,
             agent_debug: true,
+            agent_sass: true,
         }
     }
 
