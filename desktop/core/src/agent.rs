@@ -108,7 +108,13 @@ pub fn parse_step(raw: &str) -> Result<Step, String> {
     if end < start {
         return Err("no JSON object in the reply".into());
     }
-    let v: Value = serde_json::from_str(&raw[start..=end]).map_err(|e| format!("bad JSON: {e}"))?;
+    let mut v: Value = serde_json::from_str(&raw[start..=end]).map_err(|e| format!("bad JSON: {e}"))?;
+    // Some models wrap the action as {"name":"computer_use","arguments":{...}}.
+    for wrapper in ["arguments", "parameters", "input"] {
+        if v["action"].is_null() && v[wrapper].is_object() {
+            v = v[wrapper].clone();
+        }
+    }
     let name = v["action"].as_str().ok_or("missing \"action\"")?.to_lowercase();
     let risky = v["risky"].as_bool().unwrap_or(false);
     let click = |button, count| -> Result<Act, String> {
@@ -143,6 +149,10 @@ pub fn parse_step(raw: &str) -> Result<Step, String> {
         "done" | "finish" | "complete" => {
             Act::Done(v["summary"].as_str().unwrap_or("Task complete").to_string())
         }
+        "terminate" => match v["status"].as_str() {
+            Some("failure") | Some("fail") => Act::Fail(v["reason"].as_str().unwrap_or("The model gave up").to_string()),
+            _ => Act::Done(v["summary"].as_str().unwrap_or("Task complete").to_string()),
+        },
         "fail" | "give_up" => Act::Fail(v["reason"].as_str().unwrap_or("The model gave up").to_string()),
         other => return Err(format!("unknown action \"{other}\"")),
     };
@@ -320,6 +330,7 @@ pub fn run_agent(
 
     let mut history: Vec<String> = Vec::new();
     let mut bad_replies = 0;
+    let mut last_problem;
     let mut expected_cursor: Option<(i32, i32)> = None;
 
     for n in 1..=s.max_steps {
@@ -356,9 +367,17 @@ pub fn run_agent(
             }
             Err(e) => {
                 bad_replies += 1;
+                let snippet: String = raw.trim().chars().take(100).collect();
+                last_problem = format!("{e}. It said: {snippet}");
+                if let Some(dir) = &s.debug_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                    let mut text = std::fs::read_to_string(dir.join("steps.log")).unwrap_or_default();
+                    text.push_str(&format!("step {n}: UNUSABLE ({e})\n  model said: {}\n", raw.trim()));
+                    let _ = std::fs::write(dir.join("steps.log"), text);
+                }
                 history.push(format!("(your last reply was unusable: {e}; reply with one JSON action)"));
                 if bad_replies >= 3 {
-                    emit(ev("failed", "The model kept giving unusable answers."));
+                    emit(ev("failed", format!("The model kept giving unusable answers. Last problem: {last_problem}")));
                     return;
                 }
                 continue;
@@ -693,6 +712,16 @@ mod tests {
         let d = deps(&h, &["blah", "still blah", "{nope"], false, 10);
         let ev = run(&d, vec![], Arc::new(AtomicBool::new(false)));
         assert_eq!(last(&ev), "failed");
+        let msg = &ev.last().unwrap().message;
+        assert!(msg.contains("Last problem") && msg.contains("{nope"), "the phone should see what the model said: {msg}");
+    }
+
+    #[test]
+    fn wrapped_and_alternative_replies_are_understood() {
+        let wrapped = r#"<tool_call>{"name":"computer_use","arguments":{"action":"left_click","coordinate":[10,20]}}</tool_call>"#;
+        assert_eq!(parse_step(wrapped).unwrap().act, Act::Click { x: 10, y: 20, button: MouseButton::Left, count: 1 });
+        assert_eq!(parse_step(r#"{"action":"terminate","status":"success"}"#).unwrap().act, Act::Done("Task complete".into()));
+        assert!(matches!(parse_step(r#"{"action":"terminate","status":"failure"}"#).unwrap().act, Act::Fail(_)));
     }
 
     #[test]

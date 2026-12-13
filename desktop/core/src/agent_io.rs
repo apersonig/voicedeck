@@ -288,6 +288,26 @@ Rules:
 - Add "risky":true to any action that sends, deletes, buys, closes unsaved work, or cannot be undone.
 - Reply with done only when the screenshot shows the task is complete. Reply with fail if you are stuck."#;
 
+/// JSON schema for one action, handed to Ollama's structured output.
+fn action_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type", "key", "scroll", "wait", "done", "fail"]},
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+            "text": {"type": "string"},
+            "keys": {"type": "string"},
+            "direction": {"type": "string", "enum": ["up", "down"]},
+            "amount": {"type": "integer"},
+            "summary": {"type": "string"},
+            "reason": {"type": "string"},
+            "risky": {"type": "boolean"}
+        },
+        "required": ["action"]
+    })
+}
+
 pub struct OllamaBrain {
     pub settings: ModelSettings,
 }
@@ -316,6 +336,8 @@ impl Brain for OllamaBrain {
             "keep_alive": -1,
             // Must match the value used by "load model", or Ollama reloads the model.
             "options": {"temperature": 0, "num_ctx": s.num_ctx},
+            // Forces the reply to be exactly one action in this shape, so it can't ramble or use another format.
+            "format": action_schema(),
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user, "images": [image]}
@@ -382,6 +404,15 @@ mod tests {
         assert_eq!((back.width(), back.height()), (1260, 700));
         // the centre of the model's picture is the centre of the screen
         assert_eq!(f.to_screen(630, 350), (960, 540));
+    }
+
+    #[test]
+    fn the_schema_only_allows_actions_the_parser_knows() {
+        let schema = action_schema();
+        for name in schema["properties"]["action"]["enum"].as_array().unwrap() {
+            let sample = json!({"action": name, "x": 1, "y": 2, "text": "t", "keys": "ctrl+l"}).to_string();
+            assert!(crate::agent::parse_step(&sample).is_ok(), "{name} should parse");
+        }
     }
 
     #[test]
