@@ -32,6 +32,7 @@ class VoiceEngine(
         fun onHeard(text: String)
         fun onCommand(text: String)
         fun onPassthrough(on: Boolean)
+        fun onWakeComputer()
         fun onFrame(peak: Int)
         fun onSamples(buf: ShortArray, n: Int)
         fun onRecording(sessionId: Int)
@@ -149,6 +150,7 @@ class VoiceEngine(
             when (text) {
                 ENABLE -> { passthrough = true; cb.onPassthrough(true) }
                 DISABLE -> { passthrough = false; cb.onPassthrough(false) }
+                WAKE_PC -> cb.onWakeComputer()
                 "agent" -> { beginDictation(now); return true }
                 "kill" -> { beginDictation(now, "kill"); return true }
                 else -> cb.onCommand(text)
@@ -264,9 +266,10 @@ class VoiceEngine(
         const val DICTATE_MS = 15000L
         const val ENABLE = "enable ai passthrough"
         const val DISABLE = "disable ai passthrough"
+        const val WAKE_PC = "wake computer"
 
         /** Handled on the phone, never sent to the PC. */
-        val LOCAL = listOf(ENABLE, DISABLE)
+        val LOCAL = listOf(ENABLE, DISABLE, WAKE_PC)
 
         /** Phrases that keep working as plain commands while passthrough is on. */
         private val CONTROL = setOf(DISABLE, "stop agent", "cancel agent", "approve", "reject")
@@ -278,14 +281,15 @@ class VoiceEngine(
             "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
             "sleep computer", "show desktop", "screenshot", "close all windows",
             "load model", "unload model", "model off", "stop agent", "cancel agent",
-            "describe screen", "what is on screen", "kill this guy", "volume up a bit",
-            "volume down a bit", "volume zero", "volume ten", "volume twenty",
-            "volume thirty", "volume forty", "volume fifty", "volume sixty",
-            "volume seventy", "volume eighty", "volume ninety", "volume one hundred",
-            "lights on", "lights off", "lights brighter", "lights dimmer", "lights red",
-            "lights orange", "lights yellow", "lights green", "lights cyan", "lights blue",
-            "lights purple", "lights pink", "lights warm", "lights white", "lights cool",
-            "approve", "reject", "agent", "kill",
+            "describe screen", "what is on screen", "kill this guy", "what time is it",
+            "what is the date", "volume up a bit", "volume down a bit", "volume zero",
+            "volume ten", "volume twenty", "volume thirty", "volume forty", "volume fifty",
+            "volume sixty", "volume seventy", "volume eighty", "volume ninety",
+            "volume one hundred", "lights on", "lights off", "lights brighter",
+            "lights dimmer", "lights red", "lights orange", "lights yellow",
+            "lights green", "lights cyan", "lights blue", "lights purple", "lights pink",
+            "lights warm", "lights white", "lights cool", "approve", "reject", "agent",
+            "kill",
         )
     }
 }

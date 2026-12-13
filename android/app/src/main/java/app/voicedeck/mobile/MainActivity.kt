@@ -80,7 +80,13 @@ private fun Screen() {
     var token by remember { mutableStateOf(prefs.token) }
     var wake by remember { mutableStateOf(prefs.wake) }
     var remind by remember { mutableStateOf(prefs.remindMinutes.toString()) }
+    var macs by remember { mutableStateOf(prefs.macs) }
     var task by remember { mutableStateOf("") }
+
+    LaunchedEffect(ui.lastResult) {
+        // the service fills this in once the PC has told us its address
+        if (macs.isEmpty()) macs = prefs.macs
+    }
 
     LaunchedEffect(ui.pairStatus) {
         if (ui.pairStatus.startsWith("Paired")) hosts = prefs.hosts
@@ -94,6 +100,7 @@ private fun Screen() {
         prefs.token = token.trim()
         prefs.wake = wake.trim().lowercase().ifEmpty { "hey computer" }
         prefs.remindMinutes = (remind.toIntOrNull() ?: 2).coerceIn(0, 60)
+        prefs.macs = macs.trim()
         if (ui.running) ListenService.reload(ctx)
     }
 
@@ -200,6 +207,17 @@ private fun Screen() {
         )
         Field("PC hosts (comma separated)", hosts, { hosts = it }, hint = "e.g. desk-win, desk-mac")
         Field("Port", port, { port = it }, keyboard = KeyboardType.Number)
+        Field("PC hardware address (for waking it)", macs, { macs = it }, hint = "filled in automatically after connecting")
+        OutlinedButton(
+            onClick = {
+                prefs.macs = macs.trim()
+                Thread {
+                    val msg = WakeOnLan.wake(prefs.macList())
+                    Bus.update { it.copy(lastResult = msg) }
+                }.start()
+            },
+            modifier = Modifier.padding(bottom = 8.dp),
+        ) { Text("Wake PC") }
         Field("Token", token, { token = it }, secret = true)
 
         Text("Voice", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))

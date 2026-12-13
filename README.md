@@ -201,3 +201,38 @@ Set `tts_command` in config.json to a program that speaks the text. It receives 
    (this makes `en_US-danny-low.onnx` and `.onnx.json` there).
 3. In config.json set `"piper_model": "C:\\piper\\en_US-danny-low.onnx"`. If the `piper` command isn't found on the PATH, also set `"piper_exe"` to the full path of `piper.exe` (usually in Python's `Scripts` folder).
 4. Restart VoiceDeck. If piper fails, the phone shows the last line of its error.
+
+## Spoken answers
+
+"what time is it" and "what is the date" are answered out loud on the PC, using the Piper voice (or the system voice). "describe screen" is also read out. Turn this off with "Speak answers aloud" in the PC app's Settings.
+
+## Wake PC
+
+Say "hey jarvis, wake computer", or tap Wake PC in the phone app. The phone sends a Wake-on-LAN packet to the PC's hardware address, which the PC tells the phone the first time they connect (you can also type it in under Connection).
+
+It only works when:
+- Wake-on-LAN is enabled in the PC's BIOS/UEFI and in the network adapter's properties (Windows: Device Manager, the adapter, Power Management and Advanced). Wired Ethernet is far more reliable than Wi-Fi.
+- The phone is on the same home network as the PC. A packet sent over Tailscale or mobile data will not reach a sleeping PC.
+- A dual-boot PC wakes into whichever system the boot menu starts by default.
+
+## The PC app window
+
+Open it from the tray icon ("Pair a phone / info"). Tabs: Status (connection details, pairing, voice test), Commands (everything you can say), Settings (voice, model, agent, lights, apps, connection, updates), Updates. Settings are saved to config.json and take effect after a restart (the Restart button appears after saving).
+
+## Updates
+
+The project is private, so the PC app needs a read-only GitHub token to see releases:
+1. GitHub, Settings, Developer settings, Fine-grained tokens, Generate new token.
+2. Repository access: only `apersonig/voicedeck`. Permissions: Contents, read-only. Nothing else.
+3. Paste it into the PC app: Settings, Updates, GitHub token. Save and restart.
+
+The app then checks at startup and every six hours. A banner appears in the window and the phone gets a notification when a new version is out. On the Updates tab, "Download and install" fetches the Windows installer and starts it (VoiceDeck closes so it can be replaced). "Save phone app to Downloads" fetches the Android APK; copy it to the phone and open it.
+
+Publishing a release: push a version tag and the release workflow builds the installer and APK and attaches them.
+
+    git tag v0.2.0
+    git push origin v0.2.0
+
+The tag number becomes the app's version. Every release must be a higher number than the last.
+
+The Android APK is now signed with one fixed key (`android/voicedeck.keystore`, password "voicedeck"), so each new APK installs over the old one. The first install after this change needs the old app uninstalled once, because it was signed with a different key. This key exists only to keep updates installable. If the repo is ever made public, replace it with a private one.

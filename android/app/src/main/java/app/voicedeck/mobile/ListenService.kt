@@ -252,6 +252,14 @@ class ListenService : Service() {
             vibrate(if (on) longArrayOf(0, 40, 60, 40) else longArrayOf(0, 40))
         }
 
+        override fun onWakeComputer() {
+            Thread {
+                val msg = WakeOnLan.wake(prefs.macList())
+                Bus.update { it.copy(lastResult = msg) }
+            }.start()
+            vibrate(longArrayOf(0, 40))
+        }
+
         override fun onFrame(peak: Int) {
             val now = SystemClock.elapsedRealtime()
             lastFrameAt = now
@@ -308,6 +316,16 @@ class ListenService : Service() {
                     Notifier.agent(this@ListenService, "Agent finished", message)
                 }
             }
+        }
+
+        override fun onMacs(macs: List<String>) {
+            // Keep any address typed in by hand and add what the PC reports.
+            val merged = (prefs.macList() + macs.map { it.lowercase() }).distinct()
+            prefs.macs = merged.joinToString(", ")
+        }
+
+        override fun onUpdate(message: String) {
+            Notifier.agent(this@ListenService, "Update available", "$message. Get the new phone app from the PC app's Updates tab.")
         }
 
         override fun onNotice(message: String) {

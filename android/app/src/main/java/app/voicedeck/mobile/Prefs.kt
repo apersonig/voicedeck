@@ -34,6 +34,13 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("passthrough", false)
         set(v) = sp.edit().putBoolean("passthrough", v).apply()
 
+    /** Hardware (MAC) addresses of the PC, comma separated. Filled in from the PC; can be typed in. */
+    var macs: String
+        get() = sp.getString("macs", "") ?: ""
+        set(v) = sp.edit().putString("macs", v).apply()
+
+    fun macList(): List<String> = macs.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
     var wantListening: Boolean
         get() = sp.getBoolean("want", false)
         set(v) = sp.edit().putBoolean("want", v).apply()
