@@ -331,6 +331,7 @@ pub fn run_agent(
     let mut history: Vec<String> = Vec::new();
     let mut bad_replies = 0;
     let mut last_problem;
+    let mut repeat_warnings = 0;
     let mut expected_cursor: Option<(i32, i32)> = None;
 
     for n in 1..=s.max_steps {
@@ -404,7 +405,22 @@ pub fn run_agent(
                 return;
             }
         }
-        emit(ev("running", format!("Step {n}: {}", describe(&step.act))));
+        // Stop the model going round in circles (e.g. clicking a taskbar icon that opens, then
+        // minimises, the same app). Two identical actions in the last four are allowed; a third is not.
+        let desc = describe(&step.act);
+        let repeats = history.iter().rev().take(4).filter(|h| **h == desc).count();
+        if repeats >= 2 && !matches!(step.act, Act::Wait) {
+            repeat_warnings += 1;
+            if repeat_warnings >= 2 {
+                emit(ev("failed", format!("It got stuck repeating: {desc}")));
+                return;
+            }
+            history.push(format!(
+                "(you already did \"{desc}\" twice and it did not finish the task. Do something different. If the task is already complete, reply done)"
+            ));
+            continue;
+        }
+        emit(ev("running", format!("Step {n}: {desc}")));
         if let Err(e) = perform(deps.hands.as_ref(), &step.act, &frame) {
             emit(ev("failed", format!("Action failed: {e}")));
             return;
@@ -714,6 +730,18 @@ mod tests {
         assert_eq!(last(&ev), "failed");
         let msg = &ev.last().unwrap().message;
         assert!(msg.contains("Last problem") && msg.contains("{nope"), "the phone should see what the model said: {msg}");
+    }
+
+    #[test]
+    fn going_in_circles_is_stopped_before_it_wastes_all_the_steps() {
+        let h = Arc::new(FakeHands::default());
+        let click = r#"{"action":"click","x":100,"y":100}"#;
+        let d = deps(&h, &[click; 12], false, 12);
+        let ev = run(&d, vec![], Arc::new(AtomicBool::new(false)));
+        assert_eq!(last(&ev), "failed");
+        assert!(ev.last().unwrap().message.contains("stuck repeating"));
+        let clicks = h.log.lock().unwrap().iter().filter(|l| l.starts_with("click")).count();
+        assert_eq!(clicks, 2, "only two identical clicks are ever performed");
     }
 
     #[test]

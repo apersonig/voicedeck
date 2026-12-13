@@ -284,6 +284,9 @@ Actions:
 Rules:
 - Reply with only the JSON object. No explanations.
 - Do one small step at a time, then look at the next screenshot.
+- To open an app: press the Windows key (keys "win"), type the app's name, then press Enter (keys "enter"). Do not click a taskbar icon to open an app, because clicking an open app's icon minimises it.
+- If the app you need is already open and in front, the task about opening it is finished: reply done.
+- Never repeat an action that did not change the screen. Try something different.
 - Click on the visible target itself. Click a text box before typing into it.
 - Add "risky":true to any action that sends, deletes, buys, closes unsaved work, or cannot be undone.
 - Reply with done only when the screenshot shows the task is complete. Reply with fail if you are stuck."#;
