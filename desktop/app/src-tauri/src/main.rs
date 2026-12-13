@@ -99,7 +99,7 @@ fn restart_app(app: tauri::AppHandle) {
 #[tauri::command]
 fn list_commands(cfg: tauri::State<'_, Arc<Config>>) -> Vec<String> {
     let mut v = commands::phrases(&cfg);
-    v.extend(["enable ai passthrough", "disable ai passthrough", "wake computer"].map(String::from));
+    v.extend(["enable ai pass through", "ai mode on", "disable ai pass through", "ai mode off", "wake computer"].map(String::from));
     v
 }
 

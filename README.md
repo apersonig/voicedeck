@@ -151,7 +151,7 @@ On macOS, allow Screen Recording and Accessibility for VoiceDeck.
 
 ### AI passthrough
 
-Say "hey jarvis, enable ai passthrough" (use your own wake phrase). From then on, the phrase list is skipped: say the wake phrase, wait for the buzz, then say anything ("close all windows", "pause the music") and it goes to the screen agent as a task. "stop agent", "cancel agent", "approve", "reject" and "disable ai passthrough" still work as plain commands. The setting survives restarts. Every task still asks for approval before starting unless you set `agent_confirm_start` to false in the PC config, and the agent is much slower than a built-in command.
+Say "hey jarvis, enable ai pass through" (or "hey jarvis, ai mode on"; use your own wake phrase). The speech model has no word "passthrough", so it is written as two words. From then on, the phrase list is skipped: say the wake phrase, wait for the buzz, then say anything ("close all windows", "pause the music") and it goes to the screen agent as a task. "stop agent", "cancel agent", "approve", "reject" and "disable ai pass through" / "ai mode off" still work as plain commands. The setting survives restarts. Every task still asks for approval before starting unless you set `agent_confirm_start` to false in the PC config, and the agent is much slower than a built-in command.
 
 ## Fine volume
 

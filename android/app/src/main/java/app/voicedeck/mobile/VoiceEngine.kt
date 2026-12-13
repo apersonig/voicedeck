@@ -148,8 +148,8 @@ class VoiceEngine(
         /** Handles a recognised phrase. Returns true if it started dictation. */
         fun route(text: String, now: Long): Boolean {
             when (text) {
-                ENABLE -> { passthrough = true; cb.onPassthrough(true) }
-                DISABLE -> { passthrough = false; cb.onPassthrough(false) }
+                in ENABLE -> { passthrough = true; cb.onPassthrough(true) }
+                in DISABLE -> { passthrough = false; cb.onPassthrough(false) }
                 WAKE_PC -> cb.onWakeComputer()
                 "agent" -> { beginDictation(now); return true }
                 "kill" -> { beginDictation(now, "kill"); return true }
@@ -264,15 +264,17 @@ class VoiceEngine(
         const val RATE = 16000
         const val COMMAND_WINDOW_MS = 6000L
         const val DICTATE_MS = 15000L
-        const val ENABLE = "enable ai passthrough"
-        const val DISABLE = "disable ai passthrough"
+        // The speech model's word list has no "passthrough", so a phrase containing it could never be
+        // recognised. These use ordinary words; the spoken "passthrough" sounds like "pass through".
+        val ENABLE = listOf("enable ai pass through", "ai mode on")
+        val DISABLE = listOf("disable ai pass through", "ai mode off")
         const val WAKE_PC = "wake computer"
 
         /** Handled on the phone, never sent to the PC. */
-        val LOCAL = listOf(ENABLE, DISABLE, WAKE_PC)
+        val LOCAL = ENABLE + DISABLE + WAKE_PC
 
         /** Phrases that keep working as plain commands while passthrough is on. */
-        private val CONTROL = setOf(DISABLE, "stop agent", "cancel agent", "approve", "reject")
+        private val CONTROL = DISABLE.toSet() + setOf("stop agent", "cancel agent", "approve", "reject")
 
         /** Used until the PC has sent its own list. Mirrors the desktop's built-ins. */
         val DEFAULT_PHRASES = listOf(
