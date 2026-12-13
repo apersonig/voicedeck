@@ -248,3 +248,7 @@ In the PC app, Settings, My commands: add a prompt (what you say after the wake 
 - `agent: open spotify and play my liked songs` gives the screen agent a task (model must be loaded).
 
 Prompts can't repeat a built-in command or start with "kill", "agent" or "open". Use ordinary English words, because the phone only recognises words its speech model knows. After saving and restarting the PC app, the phone picks up the new prompts the next time it connects.
+
+## Pairing confirmation
+
+When a phone decodes the pairing sound and redeems its one-time code, the PC stops playing the sound at once, plays a short confirmation chime, and the PC window shows "Phone paired."

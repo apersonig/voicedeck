@@ -303,6 +303,7 @@
     try { m.textContent = await invoke('download_apk'); }
     catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
   };
+  window.__TAURI__.event.listen('paired', () => { $('pairmsg').textContent = 'Phone paired. You can put it down.'; });
   window.__TAURI__.event.listen('update-available', (e) => { showUpdate(e.payload); });
 </script>
 </body>

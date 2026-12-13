@@ -24,6 +24,8 @@ struct Pending {
 #[derive(Default)]
 pub struct PairState {
     inner: Mutex<Option<Pending>>,
+    /// True from the moment a phone redeems the code until the next pairing starts.
+    paired: std::sync::atomic::AtomicBool,
 }
 
 pub fn to_hex(bytes: &[u8]) -> String {
@@ -35,8 +37,14 @@ impl PairState {
         Self::default()
     }
 
+    /// Has a phone completed pairing since the last sound was started?
+    pub fn is_paired(&self) -> bool {
+        self.paired.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Creates a fresh single-use code, replacing any earlier one.
     pub fn begin(&self, ttl: Duration) -> [u8; 5] {
+        self.paired.store(false, std::sync::atomic::Ordering::SeqCst);
         let code: [u8; 5] = rand::thread_rng().gen();
         *self.inner.lock().unwrap() = Some(Pending {
             code,
@@ -70,6 +78,7 @@ impl PairState {
         match outcome {
             Outcome::Accept => {
                 *guard = None;
+                self.paired.store(true, std::sync::atomic::Ordering::SeqCst);
                 true
             }
             Outcome::Cancel => {
@@ -205,6 +214,16 @@ pub fn pairing_wav(cfg: &Config, state: &PairState, host: &str, repeats: usize) 
 
 /// Plays a WAV through the default speakers using the OS's own player. Blocks until done.
 pub fn play_wav(wav: &[u8]) -> Result<(), String> {
+    play_wav_until(wav, &|| false)
+}
+
+/// The short two-blip "confirmed" sound, as a WAV.
+pub fn confirmation_wav() -> Vec<u8> {
+    wav_bytes(&confirm_chime(), SAMPLE_RATE)
+}
+
+/// Like `play_wav`, but cuts the sound off as soon as `stop()` returns true.
+pub fn play_wav_until(wav: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String> {
     let path = std::env::temp_dir().join(format!("voicedeck-pair-{}.wav", std::process::id()));
     std::fs::write(&path, wav).map_err(|e| e.to_string())?;
     let p = path.display().to_string();
@@ -225,10 +244,20 @@ pub fn play_wav(wav: &[u8]) -> Result<(), String> {
         cmd.arg(&p);
     }
     crate::actions::quiet(&mut cmd);
-    let result = cmd.status().map_err(|e| e.to_string());
+    let result = cmd.spawn().map_err(|e| e.to_string()).and_then(|mut child| loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if stop() => {
+                let _ = child.kill();
+                break child.wait().map_err(|e| e.to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+            Err(e) => break Err(e.to_string()),
+        }
+    });
     let _ = std::fs::remove_file(&path);
     match result {
-        Ok(s) if s.success() => Ok(()),
+        Ok(s) if s.success() || stop() => Ok(()),
         Ok(s) => Err(format!("player exited with {s}")),
         Err(e) => Err(e),
     }
@@ -246,6 +275,9 @@ mod tests {
         assert!(!s.redeem("ffffffffff"));
         assert!(s.redeem(&to_hex(&code).to_uppercase()));
         assert!(!s.redeem(&to_hex(&code)), "single use");
+        assert!(s.is_paired(), "the PC can tell that a phone paired");
+        s.begin(Duration::from_secs(60));
+        assert!(!s.is_paired(), "a new pairing starts unpaired");
     }
 
     #[test]

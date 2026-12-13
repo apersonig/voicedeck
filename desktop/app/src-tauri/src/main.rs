@@ -30,14 +30,22 @@ fn info(cfg: tauri::State<'_, Arc<Config>>) -> Info {
 
 #[tauri::command]
 fn pair_phone(
+    app: tauri::AppHandle,
     cfg: tauri::State<'_, Arc<Config>>,
     pair: tauri::State<'_, Arc<PairState>>,
 ) -> Result<String, String> {
     let host = pairing::detect_host()
         .ok_or("Could not work out this PC's address. Is Tailscale running?")?;
     let wav = pairing::pairing_wav(&cfg, &pair, &host, 3);
+    let state = pair.inner().clone();
     std::thread::spawn(move || {
-        let _ = pairing::play_wav(&wav);
+        // The phone redeems its one-time code over the network as soon as it has decoded the sound.
+        // That is the signal to stop playing and confirm.
+        let _ = pairing::play_wav_until(&wav, &|| state.is_paired());
+        if state.is_paired() {
+            let _ = app.emit("paired", ());
+            let _ = pairing::play_wav(&pairing::confirmation_wav());
+        }
     });
     Ok(format!(
         "Playing the pairing sound for {host}. Hold the phone near the speakers. The code works once, for 2 minutes."
