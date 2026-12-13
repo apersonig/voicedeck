@@ -19,6 +19,7 @@ pub struct SystemExecutor {
     pub model: model::ModelSettings,
     pub agent: Arc<AgentHandle>,
     pub hub: Arc<Hub>,
+    jarvis_sound: std::path::PathBuf,
     agent_settings: AgentSettings,
 }
 
@@ -30,6 +31,7 @@ impl SystemExecutor {
             model: model::ModelSettings::from_config(cfg),
             agent: Arc::new(AgentHandle::new()),
             hub,
+            jarvis_sound: std::path::Path::new(&cfg.ready_sound).with_file_name("jarvis.mp3"),
             agent_settings: AgentSettings {
                 max_steps: cfg.agent_max_steps,
                 confirm_start: cfg.agent_confirm_start,
@@ -74,6 +76,7 @@ impl Executor for SystemExecutor {
                 }
                 crate::agent_io::describe_screen(&self.model)
             }
+            Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
             AgentStop => self.agent.control(Control::Stop),
             Approve => self.agent.control(Control::Approve),
             Reject => self.agent.control(Control::Reject),

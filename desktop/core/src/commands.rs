@@ -22,6 +22,8 @@ pub enum Action {
     AgentStop,
     /// Look at the screen and say what is on it.
     Describe,
+    /// Plays jarvis.mp3 from the same folder as model.mp3.
+    Jarvis,
     Approve,
     Reject,
 }
@@ -61,6 +63,7 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("cancel agent", AgentStop),
         ("describe screen", Describe),
         ("what is on screen", Describe),
+        ("kill this guy", Jarvis),
         ("approve", Approve),
         ("reject", Reject),
     ]
@@ -150,6 +153,7 @@ mod tests {
         assert_eq!(parse("agentless", &c), None);
         assert_eq!(parse("stop agent", &c), Some(Action::AgentStop));
         assert_eq!(parse("What is on screen?", &c), Some(Action::Describe));
+        assert_eq!(parse("Kill this guy", &c), Some(Action::Jarvis));
         assert_eq!(parse("Approve", &c), Some(Action::Approve));
         assert_eq!(parse("reject", &c), Some(Action::Reject));
         assert!(phrases(&c).contains(&"agent".to_string()));
