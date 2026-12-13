@@ -148,3 +148,7 @@ Calibration: with `agent_debug` on, every step's screenshot (with a red cross wh
 Status: the loop, parsing, safety rules, coordinate mapping and the phone link are tested with fakes. Real screen capture, real clicks and the real 7B model are untested; expect to tune the prompt. A 7B model will be slow (several seconds per step) and unreliable on small targets.
 
 On macOS, allow Screen Recording and Accessibility for VoiceDeck.
+
+### AI passthrough
+
+Say "hey jarvis, enable ai passthrough" (use your own wake phrase). From then on, the phrase list is skipped: say the wake phrase, wait for the buzz, then say anything ("close all windows", "pause the music") and it goes to the screen agent as a task. "stop agent", "cancel agent", "approve", "reject" and "disable ai passthrough" still work as plain commands. The setting survives restarts. Every task still asks for approval before starting unless you set `agent_confirm_start` to false in the PC config, and the agent is much slower than a built-in command.

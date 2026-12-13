@@ -21,6 +21,7 @@ data class UiState(
     val error: String = "",
     val pairStatus: String = "",
     /** running, paused, done, failed, stopped, or empty when no agent task has run. */
+    val passthrough: Boolean = false,
     val agentStatus: String = "",
     val agentMessage: String = "",
 )

@@ -115,6 +115,7 @@ private fun Screen() {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             StatusRow("Microphone", micText(ui), bad = ui.mic == MicState.OFF)
             StatusRow("PC", linkText(ui, prefs.hostList().isEmpty() || prefs.token.isEmpty()))
+            StatusRow("AI passthrough", if (ui.passthrough) "On: say the wake phrase, then anything" else "Off")
             StatusRow("Now", ui.stage)
             StatusRow("Last heard", ui.lastHeard.ifEmpty { "nothing yet" })
             StatusRow("Last result", ui.lastResult.ifEmpty { "none" })
@@ -172,7 +173,7 @@ private fun Screen() {
         }
 
         Text("Commands", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 4.dp))
-        val spoken = prefs.phrases.ifEmpty { VoiceEngine.DEFAULT_PHRASES }
+        val spoken = prefs.phrases.ifEmpty { VoiceEngine.DEFAULT_PHRASES } + VoiceEngine.LOCAL
         Text(
             "Say \"${prefs.wake}\" and then one of these. For \"agent\", add the task after the buzz.",
             style = MaterialTheme.typography.bodyMedium,

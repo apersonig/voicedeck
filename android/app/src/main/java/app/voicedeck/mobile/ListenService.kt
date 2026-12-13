@@ -164,7 +164,11 @@ class ListenService : Service() {
                 if (dir == null) {
                     Bus.update { it.copy(modelReady = false, stage = "Speech model missing") }
                 } else {
-                    engine = VoiceEngine(dir, prefs.wake, prefs.phrases, engineCallback).also { it.start() }
+                    engine = VoiceEngine(dir, prefs.wake, prefs.phrases, engineCallback).also {
+                        it.setPassthrough(prefs.passthrough)
+                        Bus.update { st -> st.copy(passthrough = prefs.passthrough) }
+                        it.start()
+                    }
                 }
             }
         }, "model-prep").start()
@@ -240,6 +244,12 @@ class ListenService : Service() {
                 Bus.update { it.copy(lastResult = "PC not connected") }
                 vibrate(longArrayOf(0, 60, 80, 60))
             }
+        }
+
+        override fun onPassthrough(on: Boolean) {
+            prefs.passthrough = on
+            Bus.update { it.copy(passthrough = on, lastResult = if (on) "AI passthrough on" else "AI passthrough off") }
+            vibrate(if (on) longArrayOf(0, 40, 60, 40) else longArrayOf(0, 40))
         }
 
         override fun onFrame(peak: Int) {

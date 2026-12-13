@@ -31,6 +31,7 @@ class VoiceEngine(
         fun onWoke()
         fun onHeard(text: String)
         fun onCommand(text: String)
+        fun onPassthrough(on: Boolean)
         fun onFrame(peak: Int)
         fun onSamples(buf: ShortArray, n: Int)
         fun onRecording(sessionId: Int)
@@ -41,6 +42,8 @@ class VoiceEngine(
 
     @Volatile private var phrases: List<String> = initialPhrases.ifEmpty { DEFAULT_PHRASES }
     @Volatile private var dirty = false
+    /** While on, anything said after the wake word goes to the screen agent as a task. */
+    @Volatile private var passthrough = false
     @Volatile private var running = false
     private var thread: Thread? = null
 
@@ -53,6 +56,10 @@ class VoiceEngine(
         running = false
         thread?.interrupt()
         thread = null
+    }
+
+    fun setPassthrough(on: Boolean) {
+        passthrough = on
     }
 
     fun setPhrases(p: List<String>) {
@@ -135,6 +142,17 @@ class VoiceEngine(
             cb.onStage(waiting)
         }
 
+        /** Handles a recognised phrase. Returns true if it started dictation. */
+        fun route(text: String, now: Long): Boolean {
+            when (text) {
+                ENABLE -> { passthrough = true; cb.onPassthrough(true) }
+                DISABLE -> { passthrough = false; cb.onPassthrough(false) }
+                "agent" -> { beginDictation(now); return true }
+                else -> cb.onCommand(text)
+            }
+            return false
+        }
+
         try {
             while (running) {
                 val n = rec.read(buf, 0, buf.size)
@@ -163,8 +181,12 @@ class VoiceEngine(
                         task = clean(JSONObject(d.finalResult).optString("text"))
                     }
                     if (task.isNotEmpty()) {
-                        cb.onHeard("agent $task")
-                        cb.onCommand("agent $task")
+                        cb.onHeard(task)
+                        if (passthrough && task in CONTROL) {
+                            route(task, now) // "stop agent", "approve" etc. still act as commands
+                        } else {
+                            cb.onCommand("agent $task")
+                        }
                         endDictation()
                     } else if (now > deadline) {
                         endDictation()
@@ -174,16 +196,16 @@ class VoiceEngine(
                         val t = clean(JSONObject(wakeRec.result).optString("text"))
                         if (t.isNotEmpty()) {
                             cb.onHeard(t)
-                            if (t == wake) {
+                            if (t == wake && passthrough) {
+                                beginDictation(now)
+                            } else if (t == wake) {
                                 listening = true
                                 deadline = now + COMMAND_WINDOW_MS
                                 cmdRec.reset()
                                 cb.onWoke()
                                 cb.onStage("Listening for a command")
-                            } else if (t == "$wake agent") {
-                                beginDictation(now)
                             } else if (t.startsWith("$wake ")) {
-                                cb.onCommand(t.removePrefix("$wake "))
+                                route(t.removePrefix("$wake "), now)
                             }
                         }
                     }
@@ -192,15 +214,13 @@ class VoiceEngine(
                     if (cmdRec.acceptWaveForm(buf, n)) {
                         heard = clean(JSONObject(cmdRec.result).optString("text"))
                     }
-                    if (heard == "agent") {
+                    if (heard.isNotEmpty()) {
                         cb.onHeard(heard)
-                        beginDictation(now)
-                    } else if (heard.isNotEmpty()) {
-                        cb.onHeard(heard)
-                        cb.onCommand(heard)
                         listening = false
-                        wakeRec.reset()
-                        cb.onStage(waiting)
+                        if (!route(heard, now)) {
+                            wakeRec.reset()
+                            cb.onStage(waiting)
+                        }
                     } else if (now > deadline) {
                         listening = false
                         wakeRec.reset()
@@ -218,12 +238,12 @@ class VoiceEngine(
     private fun wakeGrammar(): String {
         val list = ArrayList<String>()
         list += wake
-        phrases.forEach { list += "$wake $it" }
+        (phrases + LOCAL).forEach { list += "$wake $it" }
         list += "[unk]"
         return JSONArray(list).toString()
     }
 
-    private fun commandGrammar(): String = JSONArray(phrases + "[unk]").toString()
+    private fun commandGrammar(): String = JSONArray(phrases + LOCAL + "[unk]").toString()
 
     private fun clean(s: String) = s.replace("[unk]", " ").trim().replace(Regex("\\s+"), " ")
 
@@ -237,6 +257,14 @@ class VoiceEngine(
         const val RATE = 16000
         const val COMMAND_WINDOW_MS = 6000L
         const val DICTATE_MS = 15000L
+        const val ENABLE = "enable ai passthrough"
+        const val DISABLE = "disable ai passthrough"
+
+        /** Handled on the phone, never sent to the PC. */
+        val LOCAL = listOf(ENABLE, DISABLE)
+
+        /** Phrases that keep working as plain commands while passthrough is on. */
+        private val CONTROL = setOf(DISABLE, "stop agent", "cancel agent", "approve", "reject")
 
         /** Used until the PC has sent its own list. Mirrors the desktop's built-ins. */
         val DEFAULT_PHRASES = listOf(
