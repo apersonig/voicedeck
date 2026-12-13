@@ -32,8 +32,8 @@ pub struct Config {
     /// Empty = the built-in system voice.
     #[serde(default)]
     pub tts_command: String,
-    /// Piper text-to-speech: full path of piper.exe and of the voice's .onnx file.
-    /// Used for "kill <name>" when both are set (before tts_command and the system voice).
+    /// Piper text-to-speech for "kill <name>" (used before tts_command and the system voice).
+    /// piper_model is the voice's .onnx file; piper_exe is only needed if `piper` isn't on the PATH.
     #[serde(default)]
     pub piper_exe: String,
     #[serde(default)]

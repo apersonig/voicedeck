@@ -37,8 +37,11 @@ impl SystemExecutor {
             hub,
             lights: crate::lights::Lights::new(cfg.lights.clone()),
             tts_command: cfg.tts_command.trim().to_string(),
-            piper: (!cfg.piper_exe.trim().is_empty() && !cfg.piper_model.trim().is_empty())
-                .then(|| (cfg.piper_exe.trim().to_string(), cfg.piper_model.trim().to_string())),
+            // piper_exe may be left empty when `pip install piper-tts` put "piper" on the PATH.
+            piper: (!cfg.piper_model.trim().is_empty()).then(|| {
+                let exe = cfg.piper_exe.trim();
+                (if exe.is_empty() { "piper" } else { exe }.to_string(), cfg.piper_model.trim().to_string())
+            }),
             jarvis_sound: std::path::Path::new(&cfg.ready_sound).with_file_name("jarvis.mp3"),
             agent_settings: AgentSettings {
                 max_steps: cfg.agent_max_steps,
@@ -166,7 +169,7 @@ fn speak_piper(exe: &str, model: &str, text: &str) -> Result<(), String> {
     use std::process::Stdio;
     let out = std::env::temp_dir().join(format!("voicedeck-say-{}.wav", std::process::id()));
     let mut cmd = Command::new(exe);
-    cmd.args(["--model", model, "--output_file"]).arg(&out);
+    cmd.args(["--model", model, "-f"]).arg(&out);
     // Piper looks for its espeak data next to itself.
     if let Some(dir) = std::path::Path::new(exe).parent().filter(|d| !d.as_os_str().is_empty()) {
         cmd.current_dir(dir);

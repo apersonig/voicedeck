@@ -195,9 +195,9 @@ Set `tts_command` in config.json to a program that speaks the text. It receives 
 
 #### Piper voice for "kill" (recommended)
 
-1. Download the Windows build of Piper from github.com/rhasspy/piper/releases (the `piper_windows_amd64.zip` file) and unzip it, e.g. to `C:\piper`.
-2. Download the "danny" voice (two files, keep them together): `en_US-danny-low.onnx` and `en_US-danny-low.onnx.json` from huggingface.co/rhasspy/piper-voices, folder `en/en_US/danny/low`. Put them in `C:\piper`.
-3. In config.json set:
-   `"piper_exe": "C:\\piper\\piper\\piper.exe", "piper_model": "C:\\piper\\en_US-danny-low.onnx"`
-   (the zip normally unpacks into a `piper` folder; use the real location of `piper.exe`, with doubled backslashes).
+1. `pip install piper-tts`
+2. Download the voice into a folder of your choice, e.g.:
+   `mkdir C:\piper` then `cd C:\piper` then `python -m piper.download_voices en_US-danny-low`
+   (this makes `en_US-danny-low.onnx` and `.onnx.json` there).
+3. In config.json set `"piper_model": "C:\\piper\\en_US-danny-low.onnx"`. If the `piper` command isn't found on the PATH, also set `"piper_exe"` to the full path of `piper.exe` (usually in Python's `Scripts` folder).
 4. Restart VoiceDeck. If piper fails, the phone shows the last line of its error.
