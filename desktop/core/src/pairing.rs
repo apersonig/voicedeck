@@ -154,14 +154,50 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     w
 }
 
+/// Decoration only: everything below stays outside the 1.5 to 3 kHz band the data uses,
+/// so the phone's decoder never mistakes it for data.
+fn sweep(from_hz: f32, to_hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
+    let n = (SAMPLE_RATE as f32 * secs) as usize;
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let k = i as f32 / n as f32;
+        let hz = from_hz * (to_hz / from_hz).powf(k); // exponential glide
+        phase += 2.0 * std::f32::consts::PI * hz / SAMPLE_RATE as f32;
+        let env = (std::f32::consts::PI * k).sin().powf(0.6); // swell in and out
+        // a faint octave above gives the glide a metallic edge
+        out.push(level * env * (phase.sin() + 0.35 * (2.0 * phase).sin()) / 1.35);
+    }
+}
+
+/// Rising "systems online" glide.
+fn power_up() -> Vec<f32> {
+    let mut v = Vec::new();
+    sweep(110.0, 1000.0, 0.55, 0.30, &mut v);
+    v.extend(std::iter::repeat(0.0).take((SAMPLE_RATE as f32 * 0.08) as usize));
+    v
+}
+
+/// Two quick high blips, like a console confirming.
+fn confirm_chime() -> Vec<f32> {
+    let mut v = vec![0.0f32; (SAMPLE_RATE as f32 * 0.1) as usize];
+    for (hz, secs) in [(4200.0, 0.07), (5600.0, 0.12)] {
+        sweep(hz, hz * 1.04, secs, 0.28, &mut v);
+        v.extend(std::iter::repeat(0.0).take((SAMPLE_RATE as f32 * 0.04) as usize));
+    }
+    v
+}
+
 /// Starts a new pairing window and returns the WAV to play: the burst `repeats` times.
 pub fn pairing_wav(cfg: &Config, state: &PairState, host: &str, repeats: usize) -> Vec<u8> {
     let code = state.begin(CODE_TTL);
     let burst = modem::encode(&build_payload(cfg.port, &code, host), SAMPLE_RATE);
-    let gap = vec![0.0f32; (SAMPLE_RATE as f32 * 0.8) as usize];
+    let gap = vec![0.0f32; (SAMPLE_RATE as f32 * 0.5) as usize];
+    let (intro, outro) = (power_up(), confirm_chime());
     let mut all = Vec::new();
     for _ in 0..repeats.max(1) {
+        all.extend_from_slice(&intro);
         all.extend_from_slice(&burst);
+        all.extend_from_slice(&outro);
         all.extend_from_slice(&gap);
     }
     wav_bytes(&all, SAMPLE_RATE)
@@ -248,5 +284,30 @@ mod tests {
         let p = build_payload(8765, &code, "100.101.102.103");
         let samples = crate::modem::encode(&p, 44100);
         assert_eq!(crate::modem::decode(&samples, 44100), Some(p));
+    }
+
+    #[test]
+    fn decorated_pairing_sound_still_decodes_on_a_16khz_phone() {
+        let cfg = Config::generate();
+        let state = PairState::new();
+        let wav = pairing_wav(&cfg, &state, "100.101.102.103", 1);
+        let x: Vec<f32> = wav[44..]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+            .collect();
+        // what a phone microphone at 16 kHz would hear (linear resampling) plus a little noise
+        let ratio = 44100.0 / 16000.0;
+        let mut seed = 12345u32;
+        let phone: Vec<f32> = (0..(x.len() as f32 / ratio) as usize - 1)
+            .map(|i| {
+                let pos = i as f32 * ratio;
+                let (a, f) = (pos as usize, pos.fract());
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = ((seed >> 16) as f32 / 65536.0 - 0.5) * 0.04;
+                x[a] * (1.0 - f) + x[a + 1] * f + noise
+            })
+            .collect();
+        let got = crate::modem::decode(&phone, 16000).expect("the data must survive the decoration");
+        assert_eq!(&got[1..3], &cfg.port.to_be_bytes());
     }
 }
