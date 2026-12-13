@@ -24,6 +24,9 @@ pub struct Config {
     #[serde(default = "default_ready_sound")]
     pub ready_sound: String,
     /// Context size for the model. Keep it the same for loading and for the agent.
+    /// Smart Life / Tuya lights. Fill in after creating a Tuya cloud project (see README).
+    #[serde(default)]
+    pub lights: crate::lights::LightsConfig,
     #[serde(default = "default_num_ctx")]
     pub num_ctx: u32,
     #[serde(default = "default_agent_max_steps")]
@@ -79,6 +82,7 @@ impl Config {
             model: default_model(),
             ollama_url: default_ollama_url(),
             ready_sound: default_ready_sound(),
+            lights: Default::default(),
             num_ctx: default_num_ctx(),
             agent_max_steps: default_agent_max_steps(),
             agent_confirm_start: true,

@@ -272,8 +272,13 @@ class VoiceEngine(
             "previous", "previous track", "go back", "volume up", "louder", "volume down",
             "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
             "sleep computer", "show desktop", "screenshot", "close all windows",
-            "load model", "unload model", "model off",
-            "stop agent", "cancel agent", "describe screen", "what is on screen", "kill this guy", "approve", "reject", "agent",
+            "load model", "unload model", "model off", "stop agent", "cancel agent",
+            "describe screen", "what is on screen", "kill this guy", "volume up a bit",
+            "volume down a bit", "volume zero", "volume ten", "volume twenty",
+            "volume thirty", "volume forty", "volume fifty", "volume sixty",
+            "volume seventy", "volume eighty", "volume ninety", "volume one hundred",
+            "lights on", "lights off", "lights brighter", "lights dimmer", "approve",
+            "reject", "agent",
         )
     }
 }

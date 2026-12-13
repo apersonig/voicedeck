@@ -24,6 +24,14 @@ pub enum Action {
     Describe,
     /// Plays jarvis.mp3 from the same folder as model.mp3.
     Jarvis,
+    VolumeUpBit,
+    VolumeDownBit,
+    /// Exact volume, 0 to 100.
+    SetVolume(u8),
+    LightsOn,
+    LightsOff,
+    LightsBrighter,
+    LightsDimmer,
     Approve,
     Reject,
 }
@@ -64,6 +72,23 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("describe screen", Describe),
         ("what is on screen", Describe),
         ("kill this guy", Jarvis),
+        ("volume up a bit", VolumeUpBit),
+        ("volume down a bit", VolumeDownBit),
+        ("volume zero", SetVolume(0)),
+        ("volume ten", SetVolume(10)),
+        ("volume twenty", SetVolume(20)),
+        ("volume thirty", SetVolume(30)),
+        ("volume forty", SetVolume(40)),
+        ("volume fifty", SetVolume(50)),
+        ("volume sixty", SetVolume(60)),
+        ("volume seventy", SetVolume(70)),
+        ("volume eighty", SetVolume(80)),
+        ("volume ninety", SetVolume(90)),
+        ("volume one hundred", SetVolume(100)),
+        ("lights on", LightsOn),
+        ("lights off", LightsOff),
+        ("lights brighter", LightsBrighter),
+        ("lights dimmer", LightsDimmer),
         ("approve", Approve),
         ("reject", Reject),
     ]
@@ -154,6 +179,8 @@ mod tests {
         assert_eq!(parse("stop agent", &c), Some(Action::AgentStop));
         assert_eq!(parse("What is on screen?", &c), Some(Action::Describe));
         assert_eq!(parse("Kill this guy", &c), Some(Action::Jarvis));
+        assert_eq!(parse("Volume forty", &c), Some(Action::SetVolume(40)));
+        assert_eq!(parse("lights off please", &c), Some(Action::LightsOff));
         assert_eq!(parse("Approve", &c), Some(Action::Approve));
         assert_eq!(parse("reject", &c), Some(Action::Reject));
         assert!(phrases(&c).contains(&"agent".to_string()));

@@ -3,6 +3,7 @@ use crate::{
     commands::Action,
     config::Config,
     hub::Hub,
+    lights::LightCmd,
     model,
 };
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -20,6 +21,7 @@ pub struct SystemExecutor {
     pub agent: Arc<AgentHandle>,
     pub hub: Arc<Hub>,
     jarvis_sound: std::path::PathBuf,
+    lights: crate::lights::Lights,
     agent_settings: AgentSettings,
 }
 
@@ -31,6 +33,7 @@ impl SystemExecutor {
             model: model::ModelSettings::from_config(cfg),
             agent: Arc::new(AgentHandle::new()),
             hub,
+            lights: crate::lights::Lights::new(cfg.lights.clone()),
             jarvis_sound: std::path::Path::new(&cfg.ready_sound).with_file_name("jarvis.mp3"),
             agent_settings: AgentSettings {
                 max_steps: cfg.agent_max_steps,
@@ -76,6 +79,13 @@ impl Executor for SystemExecutor {
                 }
                 crate::agent_io::describe_screen(&self.model)
             }
+            VolumeUpBit => nudge_volume(true).map(|_| "Volume up a bit".into()),
+            VolumeDownBit => nudge_volume(false).map(|_| "Volume down a bit".into()),
+            SetVolume(n) => set_volume(*n).map(|_| format!("Volume {n}")),
+            LightsOn => self.lights.run(LightCmd::On),
+            LightsOff => self.lights.run(LightCmd::Off),
+            LightsBrighter => self.lights.run(LightCmd::Brighter),
+            LightsDimmer => self.lights.run(LightCmd::Dimmer),
             Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
             AgentStop => self.agent.control(Control::Stop),
             Approve => self.agent.control(Control::Approve),
@@ -102,6 +112,28 @@ fn keys(k: Key, times: usize) -> Result<(), String> {
         e.key(k, Direction::Click).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// One small step: a single volume key press on Windows (2 %), 2 points on macOS.
+fn nudge_volume(up: bool) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        let sign = if up { "+" } else { "-" };
+        let script = format!("set volume output volume ((output volume of (get volume settings)) {sign} 2)");
+        run(Command::new("osascript").args(["-e", &script]))
+    } else {
+        key(if up { Key::VolumeUp } else { Key::VolumeDown })
+    }
+}
+
+/// Exact volume. Windows has no key for it, so drop to zero (50 steps of 2 %) and climb back up.
+fn set_volume(level: u8) -> Result<(), String> {
+    let level = level.min(100);
+    if cfg!(target_os = "macos") {
+        run(Command::new("osascript").args(["-e", &format!("set volume output volume {level}")]))
+    } else {
+        keys(Key::VolumeDown, 50)?;
+        keys(Key::VolumeUp, (level / 2) as usize)
+    }
 }
 
 /// Keeps helper processes from flashing a console window on Windows.

@@ -152,3 +152,31 @@ On macOS, allow Screen Recording and Accessibility for VoiceDeck.
 ### AI passthrough
 
 Say "hey jarvis, enable ai passthrough" (use your own wake phrase). From then on, the phrase list is skipped: say the wake phrase, wait for the buzz, then say anything ("close all windows", "pause the music") and it goes to the screen agent as a task. "stop agent", "cancel agent", "approve", "reject" and "disable ai passthrough" still work as plain commands. The setting survives restarts. Every task still asks for approval before starting unless you set `agent_confirm_start` to false in the PC config, and the agent is much slower than a built-in command.
+
+## Fine volume
+
+- "volume up a bit" / "volume down a bit": one small step (2 %).
+- "volume ten", "volume twenty" ... "volume one hundred", "volume zero": exact level. On Windows this drops to zero and climbs back up, so you may hear a brief dip.
+
+## Smart Life lights (Tuya cloud)
+
+Commands: "lights on", "lights off", "lights brighter", "lights dimmer" (applies to every device listed).
+
+One-time setup:
+1. Create a free account at iot.tuya.com and make a Cloud project (Industry: Smart Home, data centre closest to you; Vancouver: Western America).
+2. In the project, subscribe to the "IoT Core" and "Authorization Token Management" API services (the IoT Core free trial has to be renewed from time to time).
+3. Devices tab > Link App Account > Add App Account, and scan the QR code with the Smart Life app (Me > top-right scan icon). Your lights now appear in the project.
+4. Copy the project's Access ID and Access Secret and the lights' Device IDs into the `lights` block of `%APPDATA%\voicedeck\config.json`, then restart VoiceDeck:
+
+```json
+"lights": {
+  "access_id": "...",
+  "access_secret": "...",
+  "region": "us",
+  "devices": ["device id 1", "device id 2"]
+}
+```
+
+Region codes: us (western America), ueus (eastern America), eu, in, cn. The secret stays on your PC; the phone never sees it.
+
+Untested against real Tuya servers: the request signing matches an independent reference, but the first real run may show a Tuya error message on your phone. Send it to me and I'll adjust.
