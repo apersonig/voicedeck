@@ -68,6 +68,12 @@ impl Executor for SystemExecutor {
             LoadModel => model::load(&self.model),
             UnloadModel => model::unload(&self.model),
             Agent(task) => self.start_agent(task),
+            Describe => {
+                if !model::is_loaded(&self.model)? {
+                    return Err("The model isn't loaded. Say \"load model\" first.".into());
+                }
+                crate::agent_io::describe_screen(&self.model)
+            }
             AgentStop => self.agent.control(Control::Stop),
             Approve => self.agent.control(Control::Approve),
             Reject => self.agent.control(Control::Reject),

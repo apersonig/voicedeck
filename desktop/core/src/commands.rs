@@ -20,6 +20,8 @@ pub enum Action {
     /// Let the model drive the screen to do this task.
     Agent(String),
     AgentStop,
+    /// Look at the screen and say what is on it.
+    Describe,
     Approve,
     Reject,
 }
@@ -57,6 +59,8 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("model off", UnloadModel),
         ("stop agent", AgentStop),
         ("cancel agent", AgentStop),
+        ("describe screen", Describe),
+        ("what is on screen", Describe),
         ("approve", Approve),
         ("reject", Reject),
     ]
@@ -145,6 +149,7 @@ mod tests {
         assert_eq!(parse("agent", &c), None, "no task given");
         assert_eq!(parse("agentless", &c), None);
         assert_eq!(parse("stop agent", &c), Some(Action::AgentStop));
+        assert_eq!(parse("What is on screen?", &c), Some(Action::Describe));
         assert_eq!(parse("Approve", &c), Some(Action::Approve));
         assert_eq!(parse("reject", &c), Some(Action::Reject));
         assert!(phrases(&c).contains(&"agent".to_string()));

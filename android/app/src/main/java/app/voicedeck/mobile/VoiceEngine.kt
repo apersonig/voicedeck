@@ -245,7 +245,7 @@ class VoiceEngine(
             "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
             "sleep computer", "show desktop", "screenshot", "close all windows",
             "load model", "unload model", "model off",
-            "stop agent", "cancel agent", "approve", "reject", "agent",
+            "stop agent", "cancel agent", "describe screen", "what is on screen", "approve", "reject", "agent",
         )
     }
 }

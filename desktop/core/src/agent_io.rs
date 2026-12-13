@@ -329,6 +329,29 @@ impl Brain for OllamaBrain {
     }
 }
 
+/// Takes a screenshot and asks the model to describe it in plain words.
+pub fn describe_screen(s: &ModelSettings) -> Result<String, String> {
+    let frame = ScreenGrabber.capture()?;
+    let image = base64::engine::general_purpose::STANDARD.encode(&frame.png);
+    let body = json!({
+        "model": s.name,
+        "stream": false,
+        "keep_alive": -1,
+        "options": {"temperature": 0.2, "num_ctx": s.num_ctx},
+        "messages": [{
+            "role": "user",
+            "content": "Describe what is on this computer screen in two or three short sentences: which app or page is open and what it shows.",
+            "images": [image]
+        }]
+    });
+    let v: Value = model::post_json(s, "/api/chat", body, Duration::from_secs(180))?;
+    v["message"]["content"]
+        .as_str()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "The model gave no description".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

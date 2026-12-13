@@ -278,6 +278,8 @@ class ListenService : Service() {
         override fun onResult(ok: Boolean, message: String) {
             Bus.update { it.copy(lastResult = message) }
             if (!ok) vibrate(longArrayOf(0, 60, 80, 60))
+            // Long answers (screen descriptions) don't fit the status line, so also show a notification.
+            if (ok && message.length > 60) Notifier.agent(this@ListenService, "Screen", message)
         }
 
         override fun onAgent(status: String, message: String) {

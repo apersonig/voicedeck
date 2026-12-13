@@ -171,6 +171,16 @@ private fun Screen() {
             }
         }
 
+        Text("Commands", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 4.dp))
+        val spoken = prefs.phrases.ifEmpty { VoiceEngine.DEFAULT_PHRASES }
+        Text(
+            "Say \"${prefs.wake}\" and then one of these. For \"agent\", add the task after the buzz.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        spoken.forEach { Text(it, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 3.dp)) }
+
         Text("Connection", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp))
         OutlinedButton(onClick = {
             val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
