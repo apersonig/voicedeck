@@ -19,6 +19,8 @@ jobs:
           gradle-version: 8.11.1
       - name: Download speech model
         run: python3 android/scripts/fetch_model.py
+      - name: Test the sound decoder
+        run: (cd android && ./gradlew testDebugUnitTest)
       - name: Build debug APK
         run: (cd android && ./gradlew assembleDebug)
       - uses: actions/upload-artifact@v4

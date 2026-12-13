@@ -79,7 +79,7 @@ fn pair_phone(
         .ok_or("The pairing sound is already playing. Wait for it to finish, then try again.")?;
     let host = pairing::detect_host()
         .ok_or("Could not work out this PC's address. Is Tailscale running?")?;
-    let wav = pairing::pairing_wav(&cfg, &pair, &host, 3);
+    let wav = pairing::pairing_wav(&cfg, &pair, &host);
     let state = pair.inner().clone();
     std::thread::spawn(move || {
         // Hold the slot until the sound (and the confirmation) has finished.

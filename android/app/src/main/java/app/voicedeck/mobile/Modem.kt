@@ -5,12 +5,16 @@ import kotlin.math.cos
 
 /**
  * Decoder for the PC's pairing sound. Must stay identical to desktop/core/src/modem.rs:
- * 4-FSK at 1500/2000/2500/3000 Hz, 40 ms symbols, header + length + payload + CRC-16.
+ * DTMF (one keypad digit per symbol, a row tone and a column tone together), a 55 ms tone
+ * then a 25 ms gap, header + length + payload + CRC-16.
  * Pure Kotlin (no Android classes) so it can be tested on a laptop.
  */
 object Modem {
-    private val TONES = floatArrayOf(1500f, 2000f, 2500f, 3000f)
-    private const val SYMBOL_MS = 40
+    private val ROWS = floatArrayOf(697f, 770f, 852f, 941f)
+    private val COLS = floatArrayOf(1209f, 1336f, 1477f, 1633f)
+    private const val TONE_MS = 55
+    private const val GAP_MS = 25
+    private const val SYMBOL_MS = TONE_MS + GAP_MS
     private val HEADER = intArrayOf(0, 3, 0, 3, 0, 3, 0, 3, 1, 2, 2, 1)
 
     fun crc16(data: ByteArray): Int {
@@ -37,29 +41,40 @@ object Modem {
         return s1 * s1 + s2 * s2 - c * s1 * s2
     }
 
-    /** Strongest tone in the middle 80% of the symbol starting at [start], or -1 if out of range. */
-    private fun classify(x: FloatArray, start: Int, n: Int, rate: Int): Int {
-        val a = start + n / 10
-        val b = start + n - n / 10
+    /** Keypad digit heard at [start]: strongest row tone and strongest column tone, or -1 if out of range. */
+    private fun classify(x: FloatArray, start: Int, rate: Int): Int {
+        val tone = rate * TONE_MS / 1000
+        val a = start + tone / 10
+        val b = start + tone - tone / 10
         if (b > x.size) return -1
-        var best = 0
-        var bestE = -1f
-        for (i in TONES.indices) {
-            val e = goertzel(x, a, b, TONES[i], rate)
-            if (e > bestE) {
-                bestE = e
-                best = i
+        var row = 0
+        var rowE = -1f
+        for (i in ROWS.indices) {
+            val e = goertzel(x, a, b, ROWS[i], rate)
+            if (e > rowE) {
+                rowE = e
+                row = i
             }
         }
-        return best
+        var col = 0
+        var colE = -1f
+        for (i in COLS.indices) {
+            val e = goertzel(x, a, b, COLS[i], rate)
+            if (e > colE) {
+                colE = e
+                col = i
+            }
+        }
+        return (row shl 2) or col
     }
 
+    /** One byte is two keypad digits: high nibble first. */
     private fun readByte(x: FloatArray, start: Int, n: Int, rate: Int, firstSymbol: Int): Int {
         var v = 0
-        for (k in 0 until 4) {
-            val s = classify(x, start + (firstSymbol + k) * n, n, rate)
+        for (k in 0 until 2) {
+            val s = classify(x, start + (firstSymbol + k) * n, rate)
             if (s < 0) return -1
-            v = (v shl 2) or s
+            v = (v shl 4) or s
         }
         return v
     }
@@ -71,12 +86,12 @@ object Modem {
         val covered = ByteArray(len + 1)
         covered[0] = len.toByte()
         for (i in 0 until len) {
-            val b = readByte(x, start, n, rate, hdr + 4 + i * 4)
+            val b = readByte(x, start, n, rate, hdr + 2 + i * 2)
             if (b < 0) return null
             covered[i + 1] = b.toByte()
         }
-        val hi = readByte(x, start, n, rate, hdr + 4 + len * 4)
-        val lo = readByte(x, start, n, rate, hdr + 8 + len * 4)
+        val hi = readByte(x, start, n, rate, hdr + 2 + len * 2)
+        val lo = readByte(x, start, n, rate, hdr + 4 + len * 2)
         if (hi < 0 || lo < 0) return null
         return if (crc16(covered) == ((hi shl 8) or lo)) covered.copyOfRange(1, covered.size) else null
     }
@@ -85,13 +100,13 @@ object Modem {
     fun decode(x: FloatArray, rate: Int): ByteArray? {
         val n = rate * SYMBOL_MS / 1000
         val step = maxOf(n / 8, 1)
-        val minSymbols = HEADER.size + 4 + 8
+        val minSymbols = HEADER.size + 2 + 4
         if (x.size < n * minSymbols) return null
         var start = 0
         while (start + n * minSymbols <= x.size) {
             var matched = true
             for (i in HEADER.indices) {
-                if (classify(x, start + i * n, n, rate) != HEADER[i]) {
+                if (classify(x, start + i * n, rate) != HEADER[i]) {
                     matched = false
                     break
                 }

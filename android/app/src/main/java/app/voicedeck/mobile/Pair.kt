@@ -21,7 +21,8 @@ private const val RATE = 16000
 
 /** Collects microphone audio and keeps trying to find the PC's pairing sound in the last few seconds. */
 class PairListener(private val onFound: (PairInfo) -> Unit) {
-    private val keep = RATE * 9
+    // 15 s: the longest possible sound (60-byte host name) is about 14.5 s, and it plays once.
+    private val keep = RATE * 15
     private val ring = FloatArray(keep)
     private var filled = 0
     private var sinceTry = 0

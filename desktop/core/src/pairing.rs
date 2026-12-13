@@ -166,8 +166,8 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     w
 }
 
-/// Decoration only: everything below stays outside the 1.5 to 3 kHz band the data uses,
-/// so the phone's decoder never mistakes it for data.
+/// Decoration only: everything below stays under 560 Hz, well below the 697 Hz lowest
+/// keypad tone, so the phone's decoder never mistakes it for data.
 fn sweep(from_hz: f32, to_hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
     let n = (SAMPLE_RATE as f32 * secs) as usize;
     let mut phase = 0.0f32;
@@ -181,10 +181,10 @@ fn sweep(from_hz: f32, to_hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
     }
 }
 
-/// Rising "systems online" glide.
+/// Rising "systems online" glide, kept under the lowest keypad tone.
 fn power_up() -> Vec<f32> {
     let mut v = Vec::new();
-    sweep(110.0, 1000.0, 0.55, 0.30, &mut v);
+    sweep(90.0, 520.0, 0.55, 0.30, &mut v);
     v.extend(std::iter::repeat_n(0.0, (SAMPLE_RATE as f32 * 0.08) as usize));
     v
 }
@@ -199,19 +199,17 @@ fn confirm_chime() -> Vec<f32> {
     v
 }
 
-/// Starts a new pairing window and returns the WAV to play: the burst `repeats` times.
-pub fn pairing_wav(cfg: &Config, state: &PairState, host: &str, repeats: usize) -> Vec<u8> {
+/// Starts a new pairing window and returns the WAV to play: one burst, played once.
+pub fn pairing_wav(cfg: &Config, state: &PairState, host: &str) -> Vec<u8> {
     let code = state.begin(CODE_TTL);
     let burst = modem::encode(&build_payload(cfg.port, &code, host), SAMPLE_RATE);
-    let gap = vec![0.0f32; (SAMPLE_RATE as f32 * 0.5) as usize];
-    let (intro, outro) = (power_up(), confirm_chime());
-    let mut all = Vec::new();
-    for _ in 0..repeats.max(1) {
-        all.extend_from_slice(&intro);
-        all.extend_from_slice(&burst);
-        all.extend_from_slice(&outro);
-        all.extend_from_slice(&gap);
-    }
+    let mut all = power_up();
+    all.extend_from_slice(&burst);
+    all.extend_from_slice(&confirm_chime());
+    all.extend(std::iter::repeat_n(
+        0.0,
+        (SAMPLE_RATE as f32 * 0.3) as usize,
+    ));
     wav_bytes(&all, SAMPLE_RATE)
 }
 
@@ -331,7 +329,7 @@ mod tests {
     fn decorated_pairing_sound_still_decodes_on_a_16khz_phone() {
         let cfg = Config::generate();
         let state = PairState::new();
-        let wav = pairing_wav(&cfg, &state, "100.101.102.103", 1);
+        let wav = pairing_wav(&cfg, &state, "100.101.102.103");
         let x: Vec<f32> = wav[44..]
             .as_chunks::<2>()
             .0
@@ -352,5 +350,12 @@ mod tests {
             .collect();
         let got = crate::modem::decode(&phone, 16000).expect("the data must survive the decoration");
         assert_eq!(&got[1..3], &cfg.port.to_be_bytes());
+        // One burst, played once. A 13-byte payload is 44 symbols of 80 ms, so the whole
+        // sound is about 5.4 s; three repeats would be about 15 s.
+        let secs = (wav.len() - 44) as f32 / 2.0 / SAMPLE_RATE as f32;
+        assert!(
+            (4.5..6.0).contains(&secs),
+            "the pairing sound is {secs} s, expected about 5.4"
+        );
     }
 }

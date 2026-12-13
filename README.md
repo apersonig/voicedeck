@@ -14,7 +14,7 @@ Audio never leaves the phone. Only the recognised command text is sent, and only
 | `desktop/core` (parser, config, WebSocket server, auth) | Unit and integration tests pass (`cargo test`) on Linux |
 | Windows and macOS action code in `desktop/core/src/actions.rs` | Written, **not compiled or run** on those systems |
 | `desktop/app` (Tauri tray shell) | Type-checked with `cargo check` on Linux; **not built or run** on Windows or macOS |
-| `android/` mic-off logic (`MicLogic.kt`) and sound decoder (`Modem.kt`) | Compiled and checked with kotlinc; decoder verified against sound made by the Rust encoder |
+| `android/` mic-off logic (`MicLogic.kt`) and sound decoder (`Modem.kt`) | JVM test (`ModemTest.kt`) decodes a golden WAV made by the Rust encoder; not run on a real phone |
 | Pairing server side and sound encoder | Unit and integration tests pass; playing the sound through real speakers is untested |
 | Rest of the Android app | Debug and release APKs build with Gradle; **not run on a phone** |
 
@@ -48,7 +48,7 @@ Install Tailscale on the phone and on both the Windows and macOS installs. Each 
 
 1. On the phone, open VoiceDeck and tap **Pair by sound**.
 2. On the PC, open the VoiceDeck window (tray icon, "Pair a phone / info") and press **Pair a phone by sound**. Keep the PC volume up and the phone near the speakers.
-3. The PC plays about 10 seconds of data tones (3 repeats). The phone decodes them, connects, and saves the PC's address, port and token.
+3. The PC plays one burst of about 5 seconds of phone-keypad tones (DTMF). It plays once. The phone decodes it, connects, and saves the PC's address, port and token.
 
 Do this once on Windows and once on macOS. The phone keeps a separate token and port per PC, and the hosts list fills itself in. That matters if one system uses a port other than 8765.
 

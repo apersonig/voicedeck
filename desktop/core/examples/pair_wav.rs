@@ -11,7 +11,7 @@ fn main() {
         cfg.port = p.parse().expect("port");
     }
     let state = PairState::new();
-    let wav = pairing::pairing_wav(&cfg, &state, &host, 1);
+    let wav = pairing::pairing_wav(&cfg, &state, &host);
     std::fs::write(&out, wav).expect("write wav");
     println!("wrote {out} for {host}:{}", cfg.port);
 }
