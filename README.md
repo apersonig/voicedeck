@@ -161,6 +161,7 @@ Say "hey jarvis, enable ai passthrough" (use your own wake phrase). From then on
 ## Smart Life lights (Tuya cloud)
 
 Commands: "lights on", "lights off", "lights brighter", "lights dimmer" (applies to every device listed).
+Colour bulbs also understand "lights red / orange / yellow / green / cyan / blue / purple / pink" and the whites "lights warm", "lights white", "lights cool". These assume the standard Tuya settings (`work_mode`, `colour_data_v2`, `temp_value_v2`); if a bulb ignores them, send the device's settings list from the Tuya project.
 
 One-time setup:
 1. Create a free account at iot.tuya.com and make a Cloud project (Industry: Smart Home, data centre closest to you; Vancouver: Western America).

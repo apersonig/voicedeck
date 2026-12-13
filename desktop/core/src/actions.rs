@@ -86,6 +86,11 @@ impl Executor for SystemExecutor {
             LightsOff => self.lights.run(LightCmd::Off),
             LightsBrighter => self.lights.run(LightCmd::Brighter),
             LightsDimmer => self.lights.run(LightCmd::Dimmer),
+            LightsColour(name) => {
+                let hue = crate::lights::colour_hue(name).ok_or("unknown colour")?;
+                self.lights.run(LightCmd::Colour(hue))
+            }
+            LightsWhite(n) => self.lights.run(LightCmd::White(*n)),
             Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
             AgentStop => self.agent.control(Control::Stop),
             Approve => self.agent.control(Control::Approve),

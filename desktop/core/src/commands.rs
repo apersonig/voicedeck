@@ -32,6 +32,10 @@ pub enum Action {
     LightsOff,
     LightsBrighter,
     LightsDimmer,
+    /// Colour name from lights::COLOURS.
+    LightsColour(&'static str),
+    /// 0 = warm white, 100 = cool white.
+    LightsWhite(u8),
     Approve,
     Reject,
 }
@@ -89,6 +93,17 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("lights off", LightsOff),
         ("lights brighter", LightsBrighter),
         ("lights dimmer", LightsDimmer),
+        ("lights red", LightsColour("red")),
+        ("lights orange", LightsColour("orange")),
+        ("lights yellow", LightsColour("yellow")),
+        ("lights green", LightsColour("green")),
+        ("lights cyan", LightsColour("cyan")),
+        ("lights blue", LightsColour("blue")),
+        ("lights purple", LightsColour("purple")),
+        ("lights pink", LightsColour("pink")),
+        ("lights warm", LightsWhite(0)),
+        ("lights white", LightsWhite(50)),
+        ("lights cool", LightsWhite(100)),
         ("approve", Approve),
         ("reject", Reject),
     ]
@@ -181,6 +196,8 @@ mod tests {
         assert_eq!(parse("Kill this guy", &c), Some(Action::Jarvis));
         assert_eq!(parse("Volume forty", &c), Some(Action::SetVolume(40)));
         assert_eq!(parse("lights off please", &c), Some(Action::LightsOff));
+        assert_eq!(parse("Lights Blue", &c), Some(Action::LightsColour("blue")));
+        assert_eq!(parse("lights warm", &c), Some(Action::LightsWhite(0)));
         assert_eq!(parse("Approve", &c), Some(Action::Approve));
         assert_eq!(parse("reject", &c), Some(Action::Reject));
         assert!(phrases(&c).contains(&"agent".to_string()));

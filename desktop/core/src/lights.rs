@@ -54,6 +54,26 @@ pub enum LightCmd {
     Off,
     Brighter,
     Dimmer,
+    /// Hue in degrees, full colour.
+    Colour(u16),
+    /// White light: 0 = warmest, 100 = coolest.
+    White(u8),
+}
+
+/// Named colours the phone can ask for.
+pub const COLOURS: [(&str, u16); 8] = [
+    ("red", 0),
+    ("orange", 30),
+    ("yellow", 60),
+    ("green", 120),
+    ("cyan", 180),
+    ("blue", 240),
+    ("purple", 275),
+    ("pink", 320),
+];
+
+pub fn colour_hue(name: &str) -> Option<u16> {
+    COLOURS.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
 }
 
 type HmacSha256 = Hmac<Sha256>;
@@ -103,6 +123,8 @@ impl Lights {
                 LightCmd::Off => "Lights off",
                 LightCmd::Brighter => "Lights brighter",
                 LightCmd::Dimmer => "Lights dimmer",
+                LightCmd::Colour(_) => "Lights colour changed",
+                LightCmd::White(_) => "Lights white",
             }
             .into())
         } else {
@@ -115,7 +137,42 @@ impl Lights {
         let items = status.as_array().cloned().unwrap_or_default();
         let find = |code: &str| items.iter().find(|i| i["code"] == code).cloned();
 
+        // Value of a data point as an object (Tuya reports colour as a JSON string on some bulbs).
+        let object = |code: &str| {
+            find(code).and_then(|i| match &i["value"] {
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                v @ Value::Object(_) => Some(v.clone()),
+                _ => None,
+            })
+        };
+
         let commands = match cmd {
+            LightCmd::Colour(hue) => {
+                let mut list = Vec::new();
+                if find("work_mode").is_some() {
+                    list.push(json!({"code": "work_mode", "value": "colour"}));
+                }
+                if find("colour_data_v2").is_some() || find("colour_data").is_none() {
+                    let v = object("colour_data_v2").and_then(|o| o["v"].as_i64()).unwrap_or(1000).max(100);
+                    list.push(json!({"code": "colour_data_v2", "value": {"h": hue, "s": 1000, "v": v}}));
+                } else {
+                    let v = object("colour_data").and_then(|o| o["v"].as_i64()).unwrap_or(255).max(25);
+                    list.push(json!({"code": "colour_data", "value": {"h": hue, "s": 255, "v": v}}));
+                }
+                json!(list)
+            }
+            LightCmd::White(cool) => {
+                let mut list = Vec::new();
+                if find("work_mode").is_some() {
+                    list.push(json!({"code": "work_mode", "value": "white"}));
+                }
+                if find("temp_value").is_some() && find("temp_value_v2").is_none() {
+                    list.push(json!({"code": "temp_value", "value": cool as i64 * 255 / 100}));
+                } else {
+                    list.push(json!({"code": "temp_value_v2", "value": cool as i64 * 10}));
+                }
+                json!(list)
+            }
             LightCmd::On | LightCmd::Off => {
                 let code = SWITCHES
                     .iter()
@@ -208,6 +265,12 @@ mod tests {
         let no_token = sign("secret", "id", "", "t", "GET", "/v1.0/token?grant_type=1", "");
         assert_eq!(no_token, "A6CA8C3E8151E207E43F0CD75D312791E312D5F24E142815B795445E6F961DCE");
         assert_ne!(s, no_token);
+    }
+
+    #[test]
+    fn colours_are_known() {
+        assert_eq!(colour_hue("blue"), Some(240));
+        assert_eq!(colour_hue("beige"), None);
     }
 
     #[test]

@@ -277,8 +277,10 @@ class VoiceEngine(
             "volume down a bit", "volume zero", "volume ten", "volume twenty",
             "volume thirty", "volume forty", "volume fifty", "volume sixty",
             "volume seventy", "volume eighty", "volume ninety", "volume one hundred",
-            "lights on", "lights off", "lights brighter", "lights dimmer", "approve",
-            "reject", "agent",
+            "lights on", "lights off", "lights brighter", "lights dimmer", "lights red",
+            "lights orange", "lights yellow", "lights green", "lights cyan", "lights blue",
+            "lights purple", "lights pink", "lights warm", "lights white", "lights cool",
+            "approve", "reject", "agent",
         )
     }
 }
