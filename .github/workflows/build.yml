@@ -1,8 +1,7 @@
 name: build
 
+# Releases are made by release.yml. This check is manual only, for a pre-release look.
 on:
-  push:
-    branches: ["**"]
   workflow_dispatch:
 
 jobs:

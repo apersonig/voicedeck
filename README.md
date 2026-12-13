@@ -245,12 +245,15 @@ The project is private, so the PC app needs a read-only GitHub token to see rele
 
 The app then checks at startup and every six hours. A banner appears in the window and the phone gets a notification when a new version is out. On the Updates tab, "Download and install" fetches the Windows installer and starts it (VoiceDeck closes so it can be replaced); this button only appears on Windows, because the release installer is a Windows .exe. "Save phone app to Downloads" fetches the Android APK; copy it to the phone and open it.
 
-Publishing a release: push a version tag and the release workflow builds the installer and APK and attaches them.
+Releases are made by `.github/workflows/release.yml`. It runs the Android and Rust tests, builds the Windows installer and the Android APK, and publishes them. Nothing else makes a release.
 
-    git tag v0.2.0
-    git push origin v0.2.0
+Two ways to start it:
+- Push a tag: `git tag v0.2.0` then `git push origin v0.2.0`.
+- GitHub > Actions > release > Run workflow, and type `0.2.0`.
 
-The tag number becomes the app's version. Every release must be a higher number than the last.
+The manual run creates the tag and the release for you, so you can release from the GitHub page without a local clone. The button appears once this workflow is on the main branch.
+
+The tag number becomes the app's version. Every release must be a higher number than the last. The old build workflow is manual only now. It makes a debug APK and builds both desktop systems, but it publishes nothing; use Release for that.
 
 The Android APK is now signed with one fixed key (`android/voicedeck.keystore`, password "voicedeck"), so each new APK installs over the old one. The first install after this change needs the old app uninstalled once, because it was signed with a different key. This key exists only to keep updates installable. If the repo is ever made public, replace it with a private one.
 
