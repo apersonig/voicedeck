@@ -66,6 +66,11 @@ impl SystemExecutor {
         }
     }
 
+    /// Names and online state of the configured lights, for the PC window.
+    pub fn lights_devices(&self) -> Result<Vec<crate::lights::DeviceInfo>, String> {
+        self.lights.devices()
+    }
+
     /// Runs a user-defined response.
     fn custom(&self, response: &str) -> Result<String, String> {
         let r = response.trim();

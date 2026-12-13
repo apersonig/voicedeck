@@ -50,6 +50,7 @@ struct Info {
     listening: bool,
     server_error: String,
     address: String,
+    lights_ready: bool,
 }
 
 #[tauri::command]
@@ -64,6 +65,7 @@ fn info(cfg: tauri::State<'_, Arc<Config>>, status: tauri::State<'_, Arc<ServerS
         listening: status.listening.load(Ordering::SeqCst),
         server_error: status.error.lock().unwrap().clone(),
         address: status.address.lock().unwrap().clone(),
+        lights_ready: cfg.lights.configured(),
     }
 }
 
@@ -167,6 +169,43 @@ async fn speak_test(exec: tauri::State<'_, Arc<SystemExecutor>>) -> Result<Strin
         .map_err(|e| e.to_string())?
 }
 
+/// Runs one phrase from the Lights card, e.g. "lights blue". Other actions are refused.
+#[tauri::command]
+async fn light(
+    phrase: String,
+    cfg: tauri::State<'_, Arc<Config>>,
+    exec: tauri::State<'_, Arc<SystemExecutor>>,
+) -> Result<String, String> {
+    let action = commands::parse(&phrase, &cfg).ok_or_else(|| format!("Unknown light command: {phrase}"))?;
+    let is_light = matches!(
+        action,
+        Action::LightsOn
+            | Action::LightsOff
+            | Action::LightsBrighter
+            | Action::LightsDimmer
+            | Action::LightsColour(_)
+            | Action::LightsWhite(_)
+    );
+    if !is_light {
+        return Err(format!("Not a light command: {phrase}"));
+    }
+    let exec = exec.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || exec.run(&action))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Names and online state of the configured lights, so a wrong device ID is easy to spot.
+#[tauri::command]
+async fn light_devices(
+    exec: tauri::State<'_, Arc<SystemExecutor>>,
+) -> Result<Vec<deck_core::lights::DeviceInfo>, String> {
+    let exec = exec.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || exec.lights_devices())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn check_update(
     app: tauri::AppHandle,
@@ -247,6 +286,8 @@ fn main() {
             restart_app,
             list_commands,
             speak_test,
+            light,
+            light_devices,
             check_update,
             install_update,
             download_apk

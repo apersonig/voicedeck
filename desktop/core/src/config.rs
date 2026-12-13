@@ -33,7 +33,7 @@ pub struct Config {
     /// Played through the PC speakers when the model has finished loading.
     #[serde(default = "default_ready_sound")]
     pub ready_sound: String,
-    /// Smart Life / Tuya lights. Fill in after creating a Tuya cloud project (see README).
+    /// Smart Life / Tuya lights. A local key needs no cloud project; the cloud keys are optional.
     #[serde(default)]
     pub lights: crate::lights::LightsConfig,
     /// Optional program that speaks for "kill <name>". It receives the text in the VOICEDECK_TTS

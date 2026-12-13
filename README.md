@@ -161,29 +161,39 @@ Say "hey jarvis, enable ai pass through" (or "hey jarvis, ai mode on"; use your 
 - "volume up a bit" / "volume down a bit": one small step (2 %).
 - "volume ten", "volume twenty" ... "volume one hundred", "volume zero": exact level. On Windows this drops to zero and climbs back up, so you may hear a brief dip.
 
-## Smart Life lights (Tuya cloud)
+## Smart Life lights (Tuya)
 
-Commands: "lights on", "lights off", "lights brighter", "lights dimmer" (applies to every device listed).
-Colour bulbs also understand "lights red / orange / yellow / green / cyan / blue / purple / pink" and the whites "lights warm", "lights white", "lights cool". These assume the standard Tuya settings (`work_mode`, `colour_data_v2`, `temp_value_v2`); if a bulb ignores them, send the device's settings list from the Tuya project.
+Commands: "lights on", "lights off", "lights brighter", "lights dimmer" (applies to every light listed). The Status tab of the PC window has a Lights card with the same buttons, so you can test the setup without the phone. "Check devices" shows each light's online state, which shows a wrong device ID or local key at once.
+Colour bulbs also understand "lights red / orange / yellow / green / cyan / blue / purple / pink" and the whites "lights warm", "lights white", "lights cool".
 
-One-time setup:
-1. Create a free account at iot.tuya.com and make a Cloud project (Industry: Smart Home, data centre closest to you; Vancouver: Western America).
-2. In the project, subscribe to the "IoT Core" and "Authorization Token Management" API services (the IoT Core free trial has to be renewed from time to time).
+VoiceDeck can control the lights on your own Wi-Fi with a **local key**. This needs no cloud project, no internet and no IoT Core trial. Use the cloud only to copy the IDs and keys once. A light with a local key is controlled on the LAN; the cloud is the fallback for lights without one.
+
+One-time setup (cloud account needed only to copy the key):
+1. Create a free account at iot.tuya.com and make a Cloud project (Industry: Smart Home, data centre closest to you).
+2. In the project, subscribe to the "IoT Core" and "Authorization Token Management" API services.
 3. Devices tab > Link App Account > Add App Account, and scan the QR code with the Smart Life app (Me > top-right scan icon). Your lights now appear in the project.
-4. Copy the project's Access ID and Access Secret and the lights' Device IDs into the `lights` block of `%APPDATA%\voicedeck\config.json`, then restart VoiceDeck:
+4. Open a light in the project, then Device Details, and copy its **Local Key** (16 characters) and Device ID.
+5. In VoiceDeck open Settings > Lights and add one line under "Local keys": `device id = local key`. Save, then restart VoiceDeck.
+6. Press "Check devices". It says "local" when the light answered on your network.
+
+You can also write it in the `lights` block of `%APPDATA%\voicedeck\config.json`:
 
 ```json
 "lights": {
-  "access_id": "...",
-  "access_secret": "...",
-  "region": "us",
-  "devices": ["device id 1", "device id 2"]
+  "local_keys": { "device id 1": "0123456789abcdef" },
+  "local_ips": {}
 }
 ```
 
-Region codes: us (western America), ueus (eastern America), eu, in, cn. The secret stays on your PC; the phone never sees it.
+The light and the PC must be on the same network. VoiceDeck finds the address by broadcast. If your router blocks that, add the light's fixed address under "Local IP addresses": `device id = 192.168.1.50`. A new local key is needed if you remove and add the light in Smart Life again.
 
-Untested against real Tuya servers: the request signing matches an independent reference, but the first real run may show a Tuya error message on your phone. Send it to me and I'll adjust.
+Local control speaks Tuya protocol 3.3, 3.4 and 3.5. If a light uses another protocol, the Lights card says so.
+
+Cloud fallback (optional): fill in the project's Access ID, Access Secret and the lights' Device IDs, with region us (western America), ueus (eastern America), eu, in or cn. The secret stays on your PC; the phone never sees it.
+
+The IoT Core trial expires. It is free to extend: in iot.tuya.com open Cloud > Project Management > your project > Service API, then extend the trial for 1, 3 or 6 months. A short form is reviewed; Tuya says one to two workdays. The Lights card names this cause. The Smart Life app keeps working, because it uses Tuya's consumer cloud, not your project. A light with a local key also keeps working.
+
+Local control was checked against reference frames from the tinytuya project and a fake bulb, not yet against a real 3Stone bulb. The cloud calls were not tested against the real Tuya servers: the request signing matches an independent reference, but the first real run may show a Tuya error message on your phone. Send it to me and I'll adjust.
 
 ## Kill
 

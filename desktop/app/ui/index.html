@@ -95,6 +95,15 @@
     </dl>
     <div class="actions"><button class="btn" id="pair" type="button">Pair a phone by sound</button></div>
     <p class="msg" id="pairmsg">On the phone, tap "Pair by sound" first, then press this.</p>
+    <h2>Lights</h2>
+    <p>These buttons send the same commands as "lights on" and so on.</p>
+    <div class="actions" id="lightrow"></div>
+    <div class="actions">
+      <button class="btn quiet" id="lightcheck" type="button">Check devices</button>
+      <button class="btn quiet" id="lightsetup" type="button" hidden>Open Settings</button>
+    </div>
+    <p class="msg" id="lightmsg">Checking the lights settings…</p>
+    <pre id="lightdevices" hidden></pre>
     <h2>Voice check</h2>
     <div class="actions"><button class="btn quiet" id="speak" type="button">Say the time</button></div>
     <p class="msg" id="speakmsg">Plays through the Piper voice if set, otherwise the system voice.</p>
@@ -181,9 +190,14 @@
     $('copymac').disabled = !(i.macs && i.macs.length);
     $('copy').onclick = (e) => copyText(i.token, e.target, 'Copy');
     $('copymac').onclick = (e) => copyText((i.macs || []).join(', '), e.target, 'Copy');
+    lightsState = i.lights_ready ? 'ready' : 'missing';
+    renderLights();
     if (latestUpdate) showUpdate(latestUpdate); // the OS decides whether an installer button appears
   }).catch((e) => {
     $('os').textContent = 'Could not read the config: ' + e;
+    lightsState = 'error';
+    lightsError = String(e);
+    renderLights();
   });
   $('pair').onclick = async () => {
     $('pairmsg').className = 'msg';
@@ -201,7 +215,95 @@
   invoke('list_commands').then((list) => {
     $('cmdlist').innerHTML = '';
     list.forEach((c) => { const li = document.createElement('li'); li.textContent = c; $('cmdlist').appendChild(li); });
+    lightList = list.filter((c) => c.startsWith('lights '));
+    renderLights();
+  }).catch((e) => {
+    lightList = [];
+    lightsState = 'list-error';
+    lightsError = String(e);
+    renderLights();
   });
+
+  // ---- lights ----
+  // The card is built from the command list, so the buttons and the spoken words cannot drift apart.
+  let lightList = null;
+  let lightsState = 'checking';
+  let lightsError = '';
+  function renderLights() {
+    if (!lightList) return;
+    const ready = lightsState === 'ready';
+    const row = $('lightrow');
+    row.innerHTML = '';
+    lightList.forEach((phrase, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn' + (i < 4 ? '' : ' quiet');
+      b.textContent = phrase.slice(7).replace(/^./, (c) => c.toUpperCase());
+      b.disabled = !ready;
+      b.onclick = () => sendLight(phrase);
+      row.appendChild(b);
+    });
+    const m = $('lightmsg');
+    m.className = ready ? 'msg' : 'msg bad';
+    m.textContent = ready
+      ? 'Ready. Say "lights on" on the phone, or press a button. A light with a local key works without the cloud.'
+      : lightsState === 'missing'
+        ? 'Lights are not set up. Open Settings, add a local key or the Tuya fields, save, and restart VoiceDeck.'
+        : lightsState === 'list-error'
+          ? 'Could not read the command list: ' + lightsError
+          : lightsState === 'error'
+            ? 'Could not read the config: ' + lightsError
+            : 'Checking the lights settings…';
+    $('lightsetup').hidden = lightsState !== 'missing';
+    $('lightcheck').disabled = !ready;
+  }
+  async function sendLight(phrase) {
+    const m = $('lightmsg');
+    const buttons = [...document.querySelectorAll('#lightrow button')];
+    buttons.forEach((b) => (b.disabled = true));
+    m.className = 'msg';
+    m.textContent = 'Sending ' + phrase + '…';
+    try {
+      m.textContent = await invoke('light', { phrase });
+    } catch (e) {
+      m.className = 'msg bad';
+      m.textContent = 'Could not change the lights: ' + e;
+    } finally {
+      if (lightsState === 'ready') buttons.forEach((b) => (b.disabled = false));
+    }
+  }
+  $('lightsetup').onclick = () => show('settings');
+  let checking = false;
+  $('lightcheck').onclick = async () => {
+    if (checking) return;
+    checking = true;
+    const m = $('lightmsg');
+    const pre = $('lightdevices');
+    $('lightcheck').disabled = true;
+    m.className = 'msg';
+    m.textContent = 'Checking the lights…';
+    pre.hidden = true;
+    try {
+      const list = await invoke('light_devices');
+      pre.textContent = list
+        .map((d) => (d.name && d.name !== d.id ? d.name + ' (' + d.id.slice(-6) + ')' : d.id) + ' — ' + (d.error ? 'error: ' + d.error : (d.local ? 'local, ' : '') + (d.online ? 'online' : 'offline')))
+        .join('\n');
+      pre.hidden = list.length === 0;
+      const bad = list.filter((d) => d.error).length;
+      m.className = bad === 0 ? 'msg' : 'msg bad';
+      m.textContent = list.length === 0
+        ? 'No lights in the config.'
+        : bad === 0
+          ? (list.length === 1 ? '1 light found.' : list.length + ' lights found.')
+          : (list.length - bad) + ' of ' + list.length + ' lights found. ' + bad + ' could not be read.';
+    } catch (e) {
+      m.className = 'msg bad';
+      m.textContent = 'Could not read the lights: ' + e;
+    } finally {
+      checking = false;
+      $('lightcheck').disabled = lightsState !== 'ready';
+    }
+  };
 
   // ---- settings ----
   const SECTIONS = [
@@ -227,7 +329,9 @@
       { k: 'lights.access_id', t: 'text', l: 'Access ID' },
       { k: 'lights.access_secret', t: 'password', l: 'Access secret' },
       { k: 'lights.region', t: 'select', l: 'Data centre', o: [['us', 'Western America'], ['ueus', 'Eastern America'], ['eu', 'Europe'], ['in', 'India'], ['cn', 'China']] },
-      { k: 'lights.devices', t: 'lines', l: 'Device IDs', h: 'One per line.' },
+      { k: 'lights.devices', t: 'lines', l: 'Device IDs', h: 'One per line. Lights with a local key are added automatically.' },
+      { k: 'lights.local_keys', t: 'map', l: 'Local keys', h: 'One per line as: device ID = local key (16 characters). A local key controls the light on your Wi-Fi, with no cloud and no trial.' },
+      { k: 'lights.local_ips', t: 'map', l: 'Local IP addresses (optional)', h: 'One per line as: device ID = 192.168.1.50. Only needed when the light is not found on the Wi-Fi.' },
     ]],
     ['Apps you can open by voice', [
       { k: 'apps', t: 'map', l: 'Apps', h: 'One per line as: spoken name = program or app. Only these can be opened.' },

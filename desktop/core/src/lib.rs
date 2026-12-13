@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agent_io;
 pub mod hub;
 pub mod lights;
+pub mod lights_local;
 pub mod net;
 pub mod update;
 pub mod commands;
