@@ -61,10 +61,16 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("previous", Previous),
         ("previous track", Previous),
         ("go back", Previous),
+        ("next song", Next),
+        ("previous song", Previous),
         ("volume up", VolumeUp),
         ("louder", VolumeUp),
+        ("sound up", VolumeUp),
+        ("turn it up", VolumeUp),
         ("volume down", VolumeDown),
         ("quieter", VolumeDown),
+        ("sound down", VolumeDown),
+        ("turn it down", VolumeDown),
         ("mute", Mute),
         ("unmute", Mute),
         ("lock", Lock),
@@ -83,7 +89,9 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("what is on screen", Describe),
         ("kill this guy", Jarvis),
         ("what time is it", WhatTime),
+        ("tell me the time", WhatTime),
         ("what is the date", WhatDate),
+        ("what day is it", WhatDate),
         ("volume up a bit", VolumeUpBit),
         ("volume down a bit", VolumeDownBit),
         ("volume zero", SetVolume(0)),
@@ -117,9 +125,24 @@ fn builtin() -> Vec<(&'static str, Action)> {
     ]
 }
 
+/// Phrases the phone handles itself and never sends to the PC, so the PC never sees them.
+/// A custom prompt that matches one of these would be swallowed by the phone.
+pub const PHONE_LOCAL: [&str; 5] = [
+    "wake computer",
+    "enable ai pass through",
+    "ai mode on",
+    "disable ai pass through",
+    "ai mode off",
+];
+
 /// Is this (already normalised) phrase one of the built-in commands?
 pub fn is_builtin(norm: &str) -> bool {
     builtin().iter().any(|(p, _)| *p == norm)
+}
+
+/// Is this (already normalised) phrase handled on the phone instead of the PC?
+pub fn is_phone_local(norm: &str) -> bool {
+    PHONE_LOCAL.contains(&norm)
 }
 
 /// Every phrase the desktop understands, sent to the phone on connect.
@@ -229,6 +252,13 @@ mod tests {
         assert_eq!(parse("what is the date", &c), Some(Action::WhatDate));
         assert_eq!(parse("Kill this guy", &c), Some(Action::Jarvis));
         assert_eq!(parse("Volume forty", &c), Some(Action::SetVolume(40)));
+        assert_eq!(parse("Sound up", &c), Some(Action::VolumeUp));
+        assert_eq!(parse("turn it down", &c), Some(Action::VolumeDown));
+        assert_eq!(parse("next song", &c), Some(Action::Next));
+        assert_eq!(parse("what day is it", &c), Some(Action::WhatDate));
+        assert_eq!(parse("tell me the time", &c), Some(Action::WhatTime));
+        assert!(is_phone_local(&normalize("Wake computer")));
+        assert!(!is_builtin("wake computer"), "the phone answers this one");
         assert_eq!(parse("lights off please", &c), Some(Action::LightsOff));
         assert_eq!(parse("Lights Blue", &c), Some(Action::LightsColour("blue")));
         assert_eq!(parse("lights warm", &c), Some(Action::LightsWhite(0)));

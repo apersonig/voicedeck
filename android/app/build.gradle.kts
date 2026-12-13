@@ -34,6 +34,8 @@ android {
         }
         release {
             isMinifyEnabled = false
+            // Same fixed key as debug, so a new APK installs over the old one.
+            signingConfig = signingConfigs.getByName("deck")
         }
     }
 

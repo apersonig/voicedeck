@@ -63,7 +63,7 @@ pub fn encode(payload: &[u8], rate: u32) -> Vec<f32> {
             out.push(0.6 * env * (2.0 * PI * f * t).sin());
         }
     }
-    out.extend(std::iter::repeat(0.0).take(pad));
+    out.extend(std::iter::repeat_n(0.0, pad));
     out
 }
 

@@ -152,12 +152,14 @@ impl Lights {
                 if find("work_mode").is_some() {
                     list.push(json!({"code": "work_mode", "value": "colour"}));
                 }
-                if find("colour_data_v2").is_some() || find("colour_data").is_none() {
+                if find("colour_data_v2").is_some() {
                     let v = object("colour_data_v2").and_then(|o| o["v"].as_i64()).unwrap_or(1000).max(100);
                     list.push(json!({"code": "colour_data_v2", "value": {"h": hue, "s": 1000, "v": v}}));
-                } else {
+                } else if find("colour_data").is_some() {
                     let v = object("colour_data").and_then(|o| o["v"].as_i64()).unwrap_or(255).max(25);
                     list.push(json!({"code": "colour_data", "value": {"h": hue, "s": 255, "v": v}}));
+                } else {
+                    return Err("this device cannot show colours".into());
                 }
                 json!(list)
             }
@@ -166,10 +168,12 @@ impl Lights {
                 if find("work_mode").is_some() {
                     list.push(json!({"code": "work_mode", "value": "white"}));
                 }
-                if find("temp_value").is_some() && find("temp_value_v2").is_none() {
+                if find("temp_value_v2").is_some() {
+                    list.push(json!({"code": "temp_value_v2", "value": cool as i64 * 10}));
+                } else if find("temp_value").is_some() {
                     list.push(json!({"code": "temp_value", "value": cool as i64 * 255 / 100}));
                 } else {
-                    list.push(json!({"code": "temp_value_v2", "value": cool as i64 * 10}));
+                    return Err("this device has no white temperature control".into());
                 }
                 json!(list)
             }

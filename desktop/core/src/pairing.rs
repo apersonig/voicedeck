@@ -6,7 +6,10 @@ use crate::{config::Config, modem};
 use rand::Rng;
 use std::{
     process::Command,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -182,7 +185,7 @@ fn sweep(from_hz: f32, to_hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
 fn power_up() -> Vec<f32> {
     let mut v = Vec::new();
     sweep(110.0, 1000.0, 0.55, 0.30, &mut v);
-    v.extend(std::iter::repeat(0.0).take((SAMPLE_RATE as f32 * 0.08) as usize));
+    v.extend(std::iter::repeat_n(0.0, (SAMPLE_RATE as f32 * 0.08) as usize));
     v
 }
 
@@ -191,7 +194,7 @@ fn confirm_chime() -> Vec<f32> {
     let mut v = vec![0.0f32; (SAMPLE_RATE as f32 * 0.1) as usize];
     for (hz, secs) in [(4200.0, 0.07), (5600.0, 0.12)] {
         sweep(hz, hz * 1.04, secs, 0.28, &mut v);
-        v.extend(std::iter::repeat(0.0).take((SAMPLE_RATE as f32 * 0.04) as usize));
+        v.extend(std::iter::repeat_n(0.0, (SAMPLE_RATE as f32 * 0.04) as usize));
     }
     v
 }
@@ -224,7 +227,13 @@ pub fn confirmation_wav() -> Vec<u8> {
 
 /// Like `play_wav`, but cuts the sound off as soon as `stop()` returns true.
 pub fn play_wav_until(wav: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String> {
-    let path = std::env::temp_dir().join(format!("voicedeck-pair-{}.wav", std::process::id()));
+    // A number keeps a new pairing sound from overwriting one that is still playing.
+    static SOUNDS: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "voicedeck-pair-{}-{}.wav",
+        std::process::id(),
+        SOUNDS.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(&path, wav).map_err(|e| e.to_string())?;
     let p = path.display().to_string();
 
@@ -324,8 +333,10 @@ mod tests {
         let state = PairState::new();
         let wav = pairing_wav(&cfg, &state, "100.101.102.103", 1);
         let x: Vec<f32> = wav[44..]
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair) as f32 / 32768.0)
             .collect();
         // what a phone microphone at 16 kHz would hear (linear resampling) plus a little noise
         let ratio = 44100.0 / 16000.0;

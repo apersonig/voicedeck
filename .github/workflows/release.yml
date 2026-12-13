@@ -26,9 +26,9 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           CODE=$(python3 -c "a,b,c=(list(map(int,'$VERSION'.split('-')[0].split('.')))+[0,0,0])[:3]; print(a*10000+b*100+c)")
-          gradle -p android assembleDebug -PappVersion="$VERSION" -PappCode="$CODE"
+          (cd android && ./gradlew assembleRelease -PappVersion="$VERSION" -PappCode="$CODE")
           mkdir -p out
-          cp android/app/build/outputs/apk/debug/*.apk "out/VoiceDeck_${VERSION}.apk"
+          cp android/app/build/outputs/apk/release/*.apk "out/VoiceDeck_${VERSION}.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: release-android

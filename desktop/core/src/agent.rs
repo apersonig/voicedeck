@@ -187,8 +187,27 @@ pub fn describe(act: &Act) -> String {
 fn risky_key(act: &Act) -> bool {
     if let Act::Key(k) = act {
         let k: String = k.to_lowercase().split_whitespace().collect();
-        return ["alt+f4", "ctrl+w", "ctrl+shift+w", "delete", "shift+delete", "ctrl+shift+delete", "cmd+q", "cmd+w"]
-            .contains(&k.as_str());
+        return [
+            "alt+f4",
+            "ctrl+w",
+            "control+w",
+            "ctrl+shift+w",
+            "control+shift+w",
+            "ctrl+q",
+            "control+q",
+            "meta+q",
+            "super+q",
+            "super+w",
+            "delete",
+            "alt+delete",
+            "shift+delete",
+            "ctrl+delete",
+            "ctrl+shift+delete",
+            "ctrl+alt+delete",
+            "cmd+q",
+            "cmd+w",
+        ]
+        .contains(&k.as_str());
     }
     false
 }
@@ -808,6 +827,15 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(a.control(Control::Approve).is_err());
+    }
+
+    #[test]
+    fn risky_key_names_are_caught_in_several_spellings() {
+        assert!(risky_key(&Act::Key("ALT + F4".into())));
+        assert!(risky_key(&Act::Key("control+w".into())));
+        assert!(risky_key(&Act::Key("ctrl+alt+delete".into())));
+        assert!(!risky_key(&Act::Key("ctrl+l".into())));
+        assert!(!risky_key(&Act::Type("delete".into())));
     }
 
     #[test]

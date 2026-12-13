@@ -33,7 +33,6 @@ pub struct Config {
     /// Played through the PC speakers when the model has finished loading.
     #[serde(default = "default_ready_sound")]
     pub ready_sound: String,
-    /// Context size for the model. Keep it the same for loading and for the agent.
     /// Smart Life / Tuya lights. Fill in after creating a Tuya cloud project (see README).
     #[serde(default)]
     pub lights: crate::lights::LightsConfig,
@@ -63,6 +62,7 @@ pub struct Config {
     /// Read-only GitHub token (fine-grained, Contents: read on that repo). The repo is private.
     #[serde(default)]
     pub update_token: String,
+    /// Context size for the model. Keep it the same for loading and for the agent.
     #[serde(default = "default_num_ctx")]
     pub num_ctx: u32,
     #[serde(default = "default_agent_max_steps")]
@@ -110,17 +110,20 @@ fn default_ready_sound() -> String {
         .to_string()
 }
 
+fn new_token() -> String {
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(32)
+        .map(char::from)
+        .collect()
+}
+
 impl Config {
     pub fn generate() -> Self {
-        let token: String = rand::thread_rng()
-            .sample_iter(&Alphanumeric)
-            .take(32)
-            .map(char::from)
-            .collect();
         Config {
             port: 8765,
             bind: "0.0.0.0".into(),
-            token,
+            token: new_token(),
             apps: default_apps(),
             model: default_model(),
             ollama_url: default_ollama_url(),
@@ -147,10 +150,17 @@ impl Config {
     pub fn from_settings(json: serde_json::Value, old: &Config) -> Result<Config, String> {
         let mut new: Config = serde_json::from_value(json).map_err(|e| format!("Invalid settings: {e}"))?;
         if new.token.trim().is_empty() {
-            new.token = old.token.clone();
+            new.token = if old.token.trim().is_empty() {
+                new_token()
+            } else {
+                old.token.clone()
+            };
         }
         if new.port < 1024 {
             return Err("Port must be 1024 or higher.".into());
+        }
+        if new.bind.trim().is_empty() {
+            return Err("Listen address must not be empty. Use 0.0.0.0 to accept any network.".into());
         }
         if new.agent_max_steps == 0 || new.agent_max_steps > 100 {
             return Err("Agent step limit must be between 1 and 100.".into());
@@ -167,6 +177,12 @@ impl Config {
             }
             if crate::commands::is_builtin(&p) || p == "agent" || p == "kill" {
                 return Err(format!("\"{}\" is already a built-in command. Pick another phrase.", c.prompt));
+            }
+            if crate::commands::is_phone_local(&p) {
+                return Err(format!(
+                    "\"{}\" is handled by the phone, so the PC would never hear it. Pick another phrase.",
+                    c.prompt
+                ));
             }
             if p.starts_with("kill ") || p.starts_with("agent ") || p.starts_with("open ") {
                 return Err(format!("\"{}\" starts with a word that is reserved (kill, agent, open).", c.prompt));
@@ -197,8 +213,34 @@ impl Config {
 
     pub fn load_or_create_at(path: &PathBuf) -> io::Result<Self> {
         match fs::read_to_string(path) {
-            Ok(s) => serde_json::from_str(&s)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Ok(s) => match serde_json::from_str::<Config>(&s) {
+                Ok(mut cfg) => {
+                    // A hand-edited config may have no token. Without one the server would accept
+                    // an empty token from any client, so make a new one and save it.
+                    if cfg.token.trim().is_empty() {
+                        cfg.token = new_token();
+                        cfg.save_to(path)?;
+                    }
+                    Ok(cfg)
+                }
+                Err(e) => {
+                    // Keep a copy for the user, then start with fresh settings. The tray app has no
+                    // console to show a parse error in, and refusing to start helps nobody.
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let backup = path.with_extension(format!("json.bad-{stamp}"));
+                    let _ = fs::copy(path, &backup);
+                    eprintln!(
+                        "config file is invalid ({e}); copied it to {} and created a new one",
+                        backup.display()
+                    );
+                    let cfg = Self::generate();
+                    cfg.save_to(path)?;
+                    Ok(cfg)
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let cfg = Self::generate();
                 cfg.save_to(path)?;
@@ -213,7 +255,19 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
         let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(path, json)
+        // Write a complete temporary file first, so a crash cannot leave a half-written config
+        // that the app would refuse to load. Windows cannot rename over an existing file.
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json)?;
+        if let Err(e) = fs::rename(&tmp, path) {
+            if path.exists() {
+                fs::remove_file(path)?;
+                fs::rename(&tmp, path)?;
+            } else {
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -266,6 +320,16 @@ mod tests {
         json["port"] = 80.into();
         assert!(Config::from_settings(json, &old).is_err());
         assert!(Config::from_settings(serde_json::json!({"port": "x"}), &old).is_err());
+        let mut blank = serde_json::to_value(&old).unwrap();
+        blank["bind"] = "  ".into();
+        assert!(Config::from_settings(blank, &old).is_err(), "blank listen address");
+
+        // Saving settings for a file that somehow has no token must create one.
+        let mut tokenless = Config::generate();
+        tokenless.token.clear();
+        let mut empty = serde_json::to_value(&tokenless).unwrap();
+        empty["token"] = "".into();
+        assert_eq!(Config::from_settings(empty, &tokenless).unwrap().token.len(), 32);
     }
 
     #[test]
@@ -279,6 +343,8 @@ mod tests {
         assert_eq!(with("good morning", "Good morning").unwrap().custom.len(), 1);
         assert!(with("pause", "x").is_err(), "built-in");
         assert!(with("Kill Bob", "x").is_err(), "reserved start");
+        assert!(with("wake computer", "x").is_err(), "handled by the phone");
+        assert!(with("ai mode on", "x").is_err(), "handled by the phone");
         assert_eq!(with("  ", "x").unwrap().custom.len(), 0, "blank rows are dropped");
         assert_eq!(with("hello", "").unwrap().custom.len(), 0);
     }
@@ -291,6 +357,52 @@ mod tests {
         let b = Config::load_or_create_at(&path).unwrap();
         assert_eq!(a.token, b.token);
         assert_eq!(a.token.len(), 32);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_empty_token_is_replaced_on_load() {
+        let dir = std::env::temp_dir().join(format!("voicedeck-blank-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut cfg = Config::generate();
+        cfg.token.clear();
+        cfg.save_to(&path).unwrap();
+        let loaded = Config::load_or_create_at(&path).unwrap();
+        assert_eq!(loaded.token.len(), 32);
+        assert_eq!(Config::load_or_create_at(&path).unwrap().token, loaded.token);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_broken_config_is_backed_up_and_replaced() {
+        let dir = std::env::temp_dir().join(format!("voicedeck-broken-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, "{ not json").unwrap();
+        let cfg = Config::load_or_create_at(&path).unwrap();
+        assert_eq!(cfg.token.len(), 32);
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("config.json.bad-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "the broken file is kept for the user");
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), "{ not json");
+        assert_eq!(Config::load_or_create_at(&path).unwrap().token, cfg.token);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saving_twice_replaces_the_file_cleanly() {
+        let dir = std::env::temp_dir().join(format!("voicedeck-save-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut a = Config::generate();
+        a.save_to(&path).unwrap();
+        a.port = 9000;
+        a.save_to(&path).unwrap();
+        let b = Config::load_or_create_at(&path).unwrap();
+        assert_eq!((b.port, b.token), (9000, a.token.clone()));
+        assert!(!path.with_extension("json.tmp").exists(), "temporary file is cleaned up");
         let _ = fs::remove_dir_all(dir);
     }
 }

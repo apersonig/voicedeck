@@ -150,7 +150,7 @@ object PairBridge {
                     val v = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (v.optString("type")) {
                         "paired" -> {
-                            Prefs(ctx).addPeer(info.host, v.getString("token"))
+                            Prefs(ctx).addPeer(info.host, v.getString("token"), info.port)
                             webSocket.close(1000, null)
                             if (Bus.state.value.running) ListenService.reload(ctx)
                             finish("Paired with ${info.host} (${v.optString("os")})")

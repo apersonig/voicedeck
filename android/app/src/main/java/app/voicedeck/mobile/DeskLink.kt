@@ -89,7 +89,7 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
             return
         }
         cb.onState(LinkState.CONNECTING, host)
-        val request = Request.Builder().url("ws://$host:${prefs.port}").build()
+        val request = Request.Builder().url("ws://$host:${prefs.portFor(host)}").build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val hello = JSONObject()

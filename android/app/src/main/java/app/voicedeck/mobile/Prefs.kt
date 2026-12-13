@@ -29,7 +29,7 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("remind", 2)
         set(v) = sp.edit().putInt("remind", v).apply()
 
-    /** True once the user pressed Start and has not pressed Stop. */
+    /** AI pass-through: after the wake phrase, anything said becomes a screen-agent task. */
     var passthrough: Boolean
         get() = sp.getBoolean("passthrough", false)
         set(v) = sp.edit().putBoolean("passthrough", v).apply()
@@ -58,10 +58,24 @@ class Prefs(ctx: Context) {
         }.getOrDefault(emptyMap())
         set(v) = sp.edit().putString("peers", JSONObject(v).toString()).apply()
 
+    /** Port per host, from the pairing sound. Hosts added by hand use [port]. */
+    var peerPorts: Map<String, Int>
+        get() = runCatching {
+            val o = JSONObject(sp.getString("peerPorts", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { o.getInt(it) }
+        }.getOrDefault(emptyMap())
+        set(v) = sp.edit().putString("peerPorts", JSONObject(v).toString()).apply()
+
     fun tokenFor(host: String): String = peers[host] ?: token
 
-    fun addPeer(host: String, tok: String) {
+    /** True when some host can be tried, either the shared token or a paired one. */
+    fun hasAnyToken(): Boolean = token.isNotEmpty() || peers.isNotEmpty()
+
+    fun portFor(host: String): Int = peerPorts[host] ?: port
+
+    fun addPeer(host: String, tok: String, atPort: Int) {
         peers = peers + (host to tok)
+        peerPorts = peerPorts + (host to atPort)
         if (host !in hostList()) hosts = (hostList() + host).joinToString(", ")
     }
 

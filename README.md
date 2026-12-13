@@ -13,12 +13,12 @@ Audio never leaves the phone. Only the recognised command text is sent, and only
 | --- | --- |
 | `desktop/core` (parser, config, WebSocket server, auth) | Unit and integration tests pass (`cargo test`) on Linux |
 | Windows and macOS action code in `desktop/core/src/actions.rs` | Written, **not compiled or run** on those systems |
-| `desktop/app` (Tauri tray shell) | Written, **not compiled** |
+| `desktop/app` (Tauri tray shell) | Type-checked with `cargo check` on Linux; **not built or run** on Windows or macOS |
 | `android/` mic-off logic (`MicLogic.kt`) and sound decoder (`Modem.kt`) | Compiled and checked with kotlinc; decoder verified against sound made by the Rust encoder |
 | Pairing server side and sound encoder | Unit and integration tests pass; playing the sound through real speakers is untested |
-| Rest of the Android app | Written, **not compiled or run** |
+| Rest of the Android app | Debug and release APKs build with Gradle; **not run on a phone** |
 
-Expect a few small build errors on the first compile. Paste them back and they are quick to fix.
+The Windows and macOS desktop builds have not been run here. If the first build on your machine shows errors, paste them back.
 
 ## 1. Desktop app (Windows, and macOS in the same repo)
 
@@ -30,11 +30,11 @@ cargo install tauri-cli --version "^2"
 cd ../app && cargo tauri build
 ```
 
-On first launch it creates a config file and generates a token, then sits in the tray. Open the tray menu, choose "Pairing info", and copy the token. It also registers itself to start at login.
+On first launch it creates a config file and generates a token, then sits in the tray. Open the tray menu, choose "Pair a phone / info", and copy the token. It also registers itself to start at login.
 
-Config location: `%APPDATA%\voicedeck\config.json` on Windows, `~/Library/Application Support/voicedeck/config.json` on macOS. Edit `apps` to choose what "open <name>" can launch. Only entries in that list can ever be launched.
+Config location: `%APPDATA%\voicedeck\config.json` on Windows, `~/Library/Application Support/voicedeck/config.json` on macOS. Edit `apps` to choose what "open <name>" can launch. Only entries in that list can ever be launched. If the file is damaged, VoiceDeck keeps a copy as `config.json.bad-<time>` and starts with fresh settings, so pair the phone again. A config with an empty token gets a new token on load.
 
-Built-in voice commands: play, pause, resume, next, previous, skip, volume up/down, louder, quieter, mute, unmute, lock, screen off, sleep computer, show desktop (Windows only), screenshot, close all windows (Windows only; apps with unsaved work still ask), load model, unload model (or model off), and "open <app>".
+Built-in voice commands: play, pause, resume, next, previous, skip, next song, previous song, volume up/down, louder, quieter, sound up/down, turn it up/down, mute, unmute, lock, screen off, sleep computer, show desktop (Windows only), screenshot, close all windows (Windows only; apps with unsaved work still ask), load model, unload model (or model off), and "open <app>". "what time is it" / "tell me the time" and "what is the date" / "what day is it" are answered out loud.
 
 macOS: the first time a key press is sent, grant the app Accessibility access in System Settings > Privacy & Security. Lock uses `pmset displaysleepnow`, which locks immediately only if "Require password after screen saver begins" is set to immediately.
 
@@ -48,9 +48,9 @@ Install Tailscale on the phone and on both the Windows and macOS installs. Each 
 
 1. On the phone, open VoiceDeck and tap **Pair by sound**.
 2. On the PC, open the VoiceDeck window (tray icon, "Pair a phone / info") and press **Pair a phone by sound**. Keep the PC volume up and the phone near the speakers.
-3. The PC plays about 10 seconds of data tones (3 repeats). The phone decodes them, connects, and saves the PC's address and token.
+3. The PC plays about 10 seconds of data tones (3 repeats). The phone decodes them, connects, and saves the PC's address, port and token.
 
-Do this once on Windows and once on macOS. The phone keeps a separate token per PC, and the hosts list fills itself in.
+Do this once on Windows and once on macOS. The phone keeps a separate token and port per PC, and the hosts list fills itself in. That matters if one system uses a port other than 8765.
 
 The sound carries the PC's address, port and a **one-time code**, not the token. The code works once, expires after 2 minutes, and is cancelled after 3 wrong guesses. The phone then trades it for the real token over the network. Someone who records the sound can only use it if they beat your phone to it within those 2 minutes.
 
@@ -84,13 +84,15 @@ cd android
 python scripts/fetch_model.py      # downloads the offline speech model into app/src/main/assets/model
 ```
 
-Open `android/` in Android Studio, let it sync, and run on the phone (enable USB debugging) or build with `./gradlew assembleDebug` and install the APK.
+Open `android/` in Android Studio, let it sync, and run on the phone (enable USB debugging) or, from that folder, build with `./gradlew assembleDebug` and install the APK. The Gradle wrapper is included, so a separate Gradle install is not needed.
 
 In the app:
 1. Tap "Grant permissions" (microphone, notifications).
 2. Tap "Battery: unrestricted" and allow it, so the system does not kill the service.
 3. Enter the PC hosts, port and token, then "Start listening".
 4. Say "hey computer", wait for the short tick, then say a command. You can also say it in one go: "hey computer pause".
+
+If speech mishears you, type the command in the "Send a command" box and tap Send. It goes to the PC exactly like a spoken command.
 
 ### Mic-off reminders
 
@@ -119,7 +121,8 @@ JSON text frames over WebSocket, port 8765 by default.
 
 ```
 phone -> pc   {"type":"hello","token":"...","device":"Pixel 8"}      first frame, within 5 s
-pc -> phone   {"type":"welcome","os":"windows","phrases":["pause", ...]}
+pc -> phone   {"type":"welcome","os":"windows","phrases":["pause", ...],
+               "macs":["aa:bb:cc:dd:ee:ff"]}
               {"type":"error","message":"unauthorized"}               then the connection closes
 phone -> pc   {"type":"pair","code":"73c7f11f67","device":"Pixel 8"}     instead of hello, only while a code is pending
 pc -> phone   {"type":"paired","token":"...","os":"windows"}
@@ -184,6 +187,8 @@ Untested against real Tuya servers: the request signing matches an independent r
 
 ## Kill
 
+Both forms look for `jarvis.mp3` in the same folder as `ready_sound` (Documents by default).
+
 - "hey jarvis, kill this guy" plays `jarvis.mp3` straight away.
 - "hey jarvis, kill", wait for the buzz, then say a name or any words: the PC says "killing <what you said>" through its speakers, then plays `jarvis.mp3`.
 
@@ -217,7 +222,9 @@ It only works when:
 
 ## The PC app window
 
-Open it from the tray icon ("Pair a phone / info"). Tabs: Status (connection details, pairing, voice test), Commands (everything you can say), Settings (voice, model, agent, lights, apps, connection, updates), Updates. Settings are saved to config.json and take effect after a restart (the Restart button appears after saving).
+Open it from the tray icon ("Pair a phone / info"). Tabs: Status (server state, connection details, wake address, pairing, voice test), Commands (everything you can say), Settings (voice, model, agent, lights, apps, connection, updates), Updates. Settings are saved to config.json and take effect after a restart (the Restart button appears after saving).
+
+The Status tab shows whether the phone server is listening. If the port is already in use, it shows the error there instead of failing silently. The wake address is what the phone needs for "wake computer"; it fills the field itself after the first connection.
 
 ## Updates
 
@@ -226,7 +233,7 @@ The project is private, so the PC app needs a read-only GitHub token to see rele
 2. Repository access: only `apersonig/voicedeck`. Permissions: Contents, read-only. Nothing else.
 3. Paste it into the PC app: Settings, Updates, GitHub token. Save and restart.
 
-The app then checks at startup and every six hours. A banner appears in the window and the phone gets a notification when a new version is out. On the Updates tab, "Download and install" fetches the Windows installer and starts it (VoiceDeck closes so it can be replaced). "Save phone app to Downloads" fetches the Android APK; copy it to the phone and open it.
+The app then checks at startup and every six hours. A banner appears in the window and the phone gets a notification when a new version is out. On the Updates tab, "Download and install" fetches the Windows installer and starts it (VoiceDeck closes so it can be replaced); this button only appears on Windows, because the release installer is a Windows .exe. "Save phone app to Downloads" fetches the Android APK; copy it to the phone and open it.
 
 Publishing a release: push a version tag and the release workflow builds the installer and APK and attaches them.
 
@@ -247,7 +254,7 @@ In the PC app, Settings, My commands: add a prompt (what you say after the wake 
   Inside `do:` you can also use `say: some words`, `play: C:\path\file.mp3` and `wait: 3` (seconds). Separate steps with semicolons if any step contains a comma, e.g. `do: open spotify; say: Opening Spotify, and playing your playlist.; play: C:\Users\you\Documents\vinyl.mp3; play pause`.
 - `agent: open spotify and play my liked songs` gives the screen agent a task (model must be loaded).
 
-Prompts can't repeat a built-in command or start with "kill", "agent" or "open". Use ordinary English words, because the phone only recognises words its speech model knows. After saving and restarting the PC app, the phone picks up the new prompts the next time it connects.
+Prompts can't repeat a built-in command, a phrase the phone handles itself ("wake computer", "ai mode on" and the like), or start with "kill", "agent" or "open". Use ordinary English words, because the phone only recognises words its speech model knows. After saving and restarting the PC app, the phone picks up the new prompts the next time it connects.
 
 ## Pairing confirmation
 

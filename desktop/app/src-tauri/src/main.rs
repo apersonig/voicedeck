@@ -2,7 +2,10 @@
 
 use deck_core::{commands, pairing, server, update, Action, Config, Executor, PairState, SystemExecutor};
 use serde::Serialize;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -10,21 +13,57 @@ use tauri::{
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+/// Live state of the phone server, shown in the window so a bind failure is not silent.
+#[derive(Default)]
+struct ServerState {
+    listening: AtomicBool,
+    address: Mutex<String>,
+    error: Mutex<String>,
+}
+
+/// Allows one pairing sound at a time. The `Drop` guard releases the slot even if the player fails.
+#[derive(Clone, Default)]
+struct Pairing(Arc<AtomicBool>);
+
+struct PairingDone(Arc<AtomicBool>);
+
+impl Pairing {
+    fn begin(&self) -> Option<PairingDone> {
+        (!self.0.swap(true, Ordering::SeqCst)).then(|| PairingDone(self.0.clone()))
+    }
+}
+
+impl Drop for PairingDone {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[derive(Serialize)]
 struct Info {
     os: &'static str,
     port: u16,
+    bind: String,
     token: String,
     config_path: String,
+    macs: Vec<String>,
+    listening: bool,
+    server_error: String,
+    address: String,
 }
 
 #[tauri::command]
-fn info(cfg: tauri::State<'_, Arc<Config>>) -> Info {
+fn info(cfg: tauri::State<'_, Arc<Config>>, status: tauri::State<'_, Arc<ServerState>>) -> Info {
     Info {
         os: server::os_name(),
         port: cfg.port,
+        bind: cfg.bind.clone(),
         token: cfg.token.clone(),
         config_path: Config::path().display().to_string(),
+        macs: deck_core::net::mac_addresses(),
+        listening: status.listening.load(Ordering::SeqCst),
+        server_error: status.error.lock().unwrap().clone(),
+        address: status.address.lock().unwrap().clone(),
     }
 }
 
@@ -33,18 +72,27 @@ fn pair_phone(
     app: tauri::AppHandle,
     cfg: tauri::State<'_, Arc<Config>>,
     pair: tauri::State<'_, Arc<PairState>>,
+    pairing_slot: tauri::State<'_, Pairing>,
 ) -> Result<String, String> {
+    let done = pairing_slot
+        .begin()
+        .ok_or("The pairing sound is already playing. Wait for it to finish, then try again.")?;
     let host = pairing::detect_host()
         .ok_or("Could not work out this PC's address. Is Tailscale running?")?;
     let wav = pairing::pairing_wav(&cfg, &pair, &host, 3);
     let state = pair.inner().clone();
     std::thread::spawn(move || {
+        // Hold the slot until the sound (and the confirmation) has finished.
+        let _done = done;
         // The phone redeems its one-time code over the network as soon as it has decoded the sound.
         // That is the signal to stop playing and confirm.
-        let _ = pairing::play_wav_until(&wav, &|| state.is_paired());
+        let played = pairing::play_wav_until(&wav, &|| state.is_paired());
         if state.is_paired() {
             let _ = app.emit("paired", ());
             let _ = pairing::play_wav(&pairing::confirmation_wav());
+        } else if let Err(e) = played {
+            // Without this the window would say "playing" while nothing comes out.
+            let _ = app.emit("pair-error", e);
         }
     });
     Ok(format!(
@@ -107,7 +155,7 @@ fn restart_app(app: tauri::AppHandle) {
 #[tauri::command]
 fn list_commands(cfg: tauri::State<'_, Arc<Config>>) -> Vec<String> {
     let mut v = commands::phrases(&cfg);
-    v.extend(["enable ai pass through", "ai mode on", "disable ai pass through", "ai mode off", "wake computer"].map(String::from));
+    v.extend(commands::PHONE_LOCAL.map(String::from));
     v
 }
 
@@ -163,11 +211,12 @@ async fn download_apk(
     latest: tauri::State<'_, Latest>,
 ) -> Result<String, String> {
     let asset = latest.lock().unwrap().as_ref().and_then(|r| r.apk.clone()).ok_or("No phone app in the latest release.")?;
+    let name = update::safe_name(&asset.name).ok_or("The release file has no usable name.")?;
     let token = cfg.update_token.clone();
     let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let tmp = update::download(&asset, &token)?;
-        let dest = downloads.join(&asset.name);
+        let dest = downloads.join(&name);
         std::fs::copy(&tmp, &dest).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&tmp);
         Ok(format!("Saved to {}", dest.display()))
@@ -187,6 +236,7 @@ fn main() {
         ))
         .manage(cfg.clone())
         .manage(pair.clone())
+        .manage(Pairing::default())
         .manage(Latest::new(None))
         .invoke_handler(tauri::generate_handler![
             info,
@@ -211,6 +261,8 @@ fn main() {
             let exec = Arc::new(SystemExecutor::from_config(&cfg, hub.clone()));
             let agent = exec.agent.clone();
             app.manage(exec.clone());
+            let status = Arc::new(ServerState::default());
+            app.manage(status.clone());
 
             // Look for updates shortly after start and then every six hours; tell the window and the phone once per version.
             if cfg.check_updates && !cfg.update_token.trim().is_empty() {
@@ -234,12 +286,21 @@ fn main() {
             }
             let c = cfg.clone();
             let p = pair.clone();
+            let st = status.clone();
             tauri::async_runtime::spawn(async move {
                 match tokio::net::TcpListener::bind((c.bind.as_str(), c.port)).await {
                     Ok(listener) => {
-                        let _ = server::serve(listener, c, exec, p, hub).await;
+                        *st.address.lock().unwrap() = format!("{}:{}", c.bind, c.port);
+                        st.listening.store(true, Ordering::SeqCst);
+                        if let Err(e) = server::serve(listener, c, exec, p, hub).await {
+                            *st.error.lock().unwrap() = e.to_string();
+                            st.listening.store(false, Ordering::SeqCst);
+                        }
                     }
-                    Err(e) => eprintln!("cannot listen on port {}: {e}", c.port),
+                    Err(e) => {
+                        *st.error.lock().unwrap() = e.to_string();
+                        eprintln!("cannot listen on port {}: {e}", c.port);
+                    }
                 }
             });
 

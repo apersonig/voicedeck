@@ -20,7 +20,7 @@ jobs:
       - name: Download speech model
         run: python3 android/scripts/fetch_model.py
       - name: Build debug APK
-        run: gradle -p android assembleDebug
+        run: (cd android && ./gradlew assembleDebug)
       - uses: actions/upload-artifact@v4
         with:
           name: voicedeck-android-apk

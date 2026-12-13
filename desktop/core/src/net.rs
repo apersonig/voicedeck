@@ -78,6 +78,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hardware_lookup_never_panics_on_this_machine() {
+        // Must not fail: the phone asks for these on connect.
+        let _ = mac_addresses();
+    }
+
+    #[test]
     fn macs_are_normalised() {
         assert_eq!(normalize_mac("AA-BB-CC-DD-EE-0F").as_deref(), Some("aa:bb:cc:dd:ee:0f"));
         assert_eq!(normalize_mac("aa:bb:cc:dd:ee:ff").as_deref(), Some("aa:bb:cc:dd:ee:ff"));

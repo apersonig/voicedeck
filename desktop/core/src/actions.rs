@@ -7,7 +7,14 @@ use crate::{
     model,
 };
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-use std::{collections::BTreeMap, process::Command, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    process::Command,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
 /// Anything that can carry out an action. The server only talks to this trait,
 /// which keeps it testable without touching the real keyboard.
@@ -64,6 +71,9 @@ impl SystemExecutor {
         let r = response.trim();
         let lower = r.to_lowercase();
         if let Some(task) = lower.strip_prefix("agent:").map(|_| r[6..].trim()) {
+            if task.is_empty() {
+                return Err("The screen-agent task is empty. Add it after \"agent:\".".into());
+            }
             return self.start_agent(task);
         }
         if lower.starts_with("do:") {
@@ -254,7 +264,14 @@ fn speak(text: &str, custom: &str, piper: Option<&(String, String)>) -> Result<(
 fn speak_piper(exe: &str, model: &str, text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::Stdio;
-    let out = std::env::temp_dir().join(format!("voicedeck-say-{}.wav", std::process::id()));
+    // Two answers can be spoken at once (a screen description and a reply), so every call needs
+    // its own file or one overwrites the other while it is playing.
+    static SAY_FILES: AtomicUsize = AtomicUsize::new(0);
+    let out = std::env::temp_dir().join(format!(
+        "voicedeck-say-{}-{}.wav",
+        std::process::id(),
+        SAY_FILES.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut cmd = Command::new(exe);
     cmd.args(["--model", model, "-f"]).arg(&out);
     // Piper looks for its espeak data next to itself.
@@ -440,9 +457,13 @@ fn screenshot() -> Result<(), String> {
         e.key(Key::Meta, Direction::Release).map_err(|e| e.to_string())
     } else if cfg!(target_os = "macos") {
         let home = dirs::home_dir().ok_or("no home directory")?;
-        let file = home
-            .join("Desktop")
-            .join(format!("voicedeck-{}.png", std::process::id()));
+        // A counter keeps two screenshots taken in the same second from overwriting each other.
+        static SHOTS: AtomicUsize = AtomicUsize::new(0);
+        let file = home.join("Desktop").join(format!(
+            "voicedeck-{}-{}.png",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            SHOTS.fetch_add(1, Ordering::Relaxed)
+        ));
         run(Command::new("screencapture").arg("-x").arg(file))
     } else {
         Err("screenshot is not supported on this OS".into())

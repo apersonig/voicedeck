@@ -168,6 +168,8 @@ fn is_modifier(n: Named) -> bool {
 }
 
 /// "ctrl+shift+t" -> (modifiers, final key). Everything before the last token must be a modifier.
+/// A lone Windows/Command key is allowed: the agent presses it to open the Start menu. The other
+/// modifiers on their own do nothing, so they are rejected instead of wasting a step.
 pub fn parse_combo(combo: &str) -> Result<(Vec<Named>, Named), String> {
     let tokens: Vec<&str> = combo.split('+').map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
     let (last, mods) = tokens.split_last().ok_or("empty key combo")?;
@@ -175,7 +177,11 @@ pub fn parse_combo(combo: &str) -> Result<(Vec<Named>, Named), String> {
     if mods.iter().any(|m| !is_modifier(*m)) {
         return Err(format!("\"{combo}\": only the last key may be a non-modifier"));
     }
-    Ok((mods, named(last)?))
+    let last = named(last)?;
+    if is_modifier(last) && last != Named::Meta {
+        return Err(format!("\"{combo}\": a modifier on its own does nothing"));
+    }
+    Ok((mods, last))
 }
 
 fn to_enigo(n: Named) -> Key {
@@ -423,9 +429,13 @@ mod tests {
         assert_eq!(parse_combo("ctrl+shift+T").unwrap(), (vec![Named::Ctrl, Named::Shift], Named::Char('t')));
         assert_eq!(parse_combo("Enter").unwrap(), (vec![], Named::Enter));
         assert_eq!(parse_combo("win+d").unwrap(), (vec![Named::Meta], Named::Char('d')));
+        assert_eq!(parse_combo("win").unwrap(), (vec![], Named::Meta), "the Start key is a real key");
+        assert_eq!(parse_combo("super").unwrap(), (vec![], Named::Meta));
         assert_eq!(parse_combo("alt + F4").unwrap(), (vec![Named::Alt], Named::F(4)));
         assert!(parse_combo("a+b").is_err(), "a is not a modifier");
         assert!(parse_combo("").is_err());
+        assert!(parse_combo("ctrl").is_err(), "a lone control key does nothing");
+        assert!(parse_combo("ctrl+shift").is_err(), "a modifier alone does nothing");
         assert!(parse_combo("ctrl+banana").is_err());
         assert!(parse_combo("f13").is_err());
     }

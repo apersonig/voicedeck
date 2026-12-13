@@ -158,7 +158,12 @@ class ListenService : Service() {
         link = DeskLink(prefs, linkCallback).also { it.start() }
 
         Thread({
-            val dir = ModelStore.prepare(this)
+            val dir = try {
+                ModelStore.prepare(this)
+            } catch (e: Exception) {
+                Bus.update { it.copy(error = "Could not prepare the speech model: ${e.message}") }
+                null
+            }
             main.post {
                 if (!started) return@post
                 if (dir == null) {
@@ -322,6 +327,7 @@ class ListenService : Service() {
             // Keep any address typed in by hand and add what the PC reports.
             val merged = (prefs.macList() + macs.map { it.lowercase() }).distinct()
             prefs.macs = merged.joinToString(", ")
+            Bus.update { it.copy(macs = prefs.macs) }
         }
 
         override fun onUpdate(message: String) {

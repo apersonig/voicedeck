@@ -279,12 +279,14 @@ class VoiceEngine(
         /** Used until the PC has sent its own list. Mirrors the desktop's built-ins. */
         val DEFAULT_PHRASES = listOf(
             "play", "pause", "resume", "play pause", "next", "next track", "skip",
-            "previous", "previous track", "go back", "volume up", "louder", "volume down",
-            "quieter", "mute", "unmute", "lock", "lock screen", "screen off",
+            "previous", "previous track", "go back", "next song", "previous song",
+            "volume up", "louder", "volume down", "quieter", "sound up", "sound down",
+            "turn it up", "turn it down", "mute", "unmute", "lock", "lock screen", "screen off",
             "sleep computer", "show desktop", "screenshot", "close all windows",
             "load model", "unload model", "model off", "stop agent", "cancel agent",
             "describe screen", "what is on screen", "kill this guy", "what time is it",
-            "what is the date", "volume up a bit", "volume down a bit", "volume zero",
+            "tell me the time", "what is the date", "what day is it",
+            "volume up a bit", "volume down a bit", "volume zero",
             "volume ten", "volume twenty", "volume thirty", "volume forty", "volume fifty",
             "volume sixty", "volume seventy", "volume eighty", "volume ninety",
             "volume one hundred", "lights on", "lights off", "lights brighter",

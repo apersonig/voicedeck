@@ -88,6 +88,8 @@
     <dl>
       <div class="row"><dt>This system</dt><dd id="os">…</dd></div>
       <div class="row"><dt>Port</dt><dd id="port">…</dd></div>
+      <div class="row"><dt>Server</dt><dd id="server">…</dd></div>
+      <div class="row"><dt>Wake address</dt><div class="line"><dd id="macs">…</dd><button class="btn quiet" id="copymac" type="button">Copy</button></div></div>
       <div class="row"><dt>Token</dt><div class="line"><dd id="token">…</dd><button class="btn quiet" id="copy" type="button">Copy</button></div></div>
       <div class="row"><dt>Config file</dt><dd id="cfg">…</dd></div>
     </dl>
@@ -128,6 +130,31 @@
 <script>
   const { invoke } = window.__TAURI__.core;
   const $ = (id) => document.getElementById(id);
+  let thisOs = '';
+  let latestUpdate = null;
+
+  // Copies text even where the webview has no clipboard API (an old WebKit, for example).
+  async function copyText(text, btn, label) {
+    let ok = true;
+    try {
+      if (!navigator.clipboard || !window.isSecureContext) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+    } catch {
+      try {
+        const t = document.createElement('textarea');
+        t.value = text;
+        t.setAttribute('readonly', '');
+        t.style.position = 'fixed';
+        t.style.opacity = '0';
+        document.body.appendChild(t);
+        t.select();
+        ok = document.execCommand('copy');
+        t.remove();
+      } catch { ok = false; }
+    }
+    btn.textContent = ok ? 'Copied' : 'Could not copy';
+    setTimeout(() => (btn.textContent = label), 1600);
+  }
 
   // ---- tabs ----
   function show(name) {
@@ -136,21 +163,30 @@
   }
   document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
   $('gotoupdate').onclick = () => show('updates');
+  // Enter in a settings field must not submit the form and reload the window.
+  $('form').onsubmit = (e) => e.preventDefault();
 
   // ---- status ----
   invoke('app_version').then((v) => ($('ver').textContent = 'version ' + v));
   invoke('info').then((i) => {
+    thisOs = i.os;
     $('os').textContent = i.os;
     $('port').textContent = i.port;
     $('token').textContent = i.token;
     $('cfg').textContent = i.config_path;
-    $('copy').onclick = async (e) => {
-      await navigator.clipboard.writeText(i.token);
-      e.target.textContent = 'Copied';
-      setTimeout(() => (e.target.textContent = 'Copy'), 1500);
-    };
+    $('server').textContent = i.listening
+      ? 'Listening on ' + (i.address || (i.bind + ':' + i.port))
+      : (i.server_error ? 'Not listening: ' + i.server_error : 'Starting…');
+    $('macs').textContent = (i.macs && i.macs.length) ? i.macs.join(', ') : 'none found';
+    $('copymac').disabled = !(i.macs && i.macs.length);
+    $('copy').onclick = (e) => copyText(i.token, e.target, 'Copy');
+    $('copymac').onclick = (e) => copyText((i.macs || []).join(', '), e.target, 'Copy');
+    if (latestUpdate) showUpdate(latestUpdate); // the OS decides whether an installer button appears
+  }).catch((e) => {
+    $('os').textContent = 'Could not read the config: ' + e;
   });
   $('pair').onclick = async () => {
+    $('pairmsg').className = 'msg';
     try { $('pairmsg').textContent = await invoke('pair_phone'); }
     catch (e) { $('pairmsg').textContent = 'Could not start pairing: ' + e; }
   };
@@ -271,7 +307,12 @@
     });
     return out;
   }
-  invoke('get_settings').then((s) => { settings = s; buildForm(); });
+  invoke('get_settings').then((s) => { settings = s; buildForm(); }).catch((e) => {
+    const p = document.createElement('p');
+    p.className = 'msg bad';
+    p.textContent = 'Could not load settings: ' + e;
+    $('form').appendChild(p);
+  });
   $('save').onclick = async () => {
     const m = $('savemsg'); m.className = 'msg';
     try { m.textContent = await invoke('save_settings', { settings: collect() }); $('restart').hidden = false; }
@@ -281,8 +322,10 @@
 
   // ---- updates ----
   function showUpdate(i) {
+    latestUpdate = i;
     $('updinfo').textContent = i.newer ? `Version ${i.latest} is available (you have ${i.current}).` : `You are up to date (version ${i.current}).`;
-    $('install').hidden = !(i.newer && i.has_installer);
+    // The release installer is a Windows .exe, so do not offer it on macOS or Linux.
+    $('install').hidden = !(i.newer && i.has_installer && (thisOs === 'windows' || thisOs === ''));
     $('apk').hidden = !(i.newer && i.has_apk);
     $('notes').hidden = !(i.newer && i.notes); $('notes').textContent = i.notes;
     $('bannertext').textContent = `VoiceDeck ${i.latest} is available.`;
@@ -303,7 +346,14 @@
     try { m.textContent = await invoke('download_apk'); }
     catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
   };
-  window.__TAURI__.event.listen('paired', () => { $('pairmsg').textContent = 'Phone paired. You can put it down.'; });
+  window.__TAURI__.event.listen('paired', () => {
+    $('pairmsg').className = 'msg';
+    $('pairmsg').textContent = 'Phone paired. You can put it down.';
+  });
+  window.__TAURI__.event.listen('pair-error', (e) => {
+    $('pairmsg').className = 'msg bad';
+    $('pairmsg').textContent = 'Could not play the pairing sound: ' + e.payload;
+  });
   window.__TAURI__.event.listen('update-available', (e) => { showUpdate(e.payload); });
 </script>
 </body>

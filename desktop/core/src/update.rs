@@ -2,7 +2,7 @@
 //! read-only token the user pastes into settings.
 
 use serde_json::Value;
-use std::{fs, io, path::{Path, PathBuf}, time::Duration};
+use std::{fs, io, path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
@@ -119,17 +119,32 @@ pub fn latest(repo: &str, token: &str) -> Result<Release, String> {
     parse_release(&v)
 }
 
+/// The plain file name of a release asset, or None if it is empty or not a real name.
+/// Release asset names come from the network, so callers must never join the raw name to a path:
+/// a name such as `..\\..\\evil.exe` would otherwise write outside the chosen folder.
+pub fn safe_name(name: &str) -> Option<String> {
+    // Both separators count on every OS, so a Windows-style path is safe on macOS and Linux too.
+    let n = name.rsplit(['/', '\\']).next()?.trim();
+    (!n.is_empty() && n != "." && n != "..").then(|| n.to_string())
+}
+
 /// Downloads a release file into the temp folder and returns where it went.
 pub fn download(asset: &Asset, token: &str) -> Result<PathBuf, String> {
-    // Names come from the release; keep only the file-name part so nothing can escape the folder.
-    let name = Path::new(&asset.name).file_name().ok_or("bad file name")?;
+    let name = safe_name(&asset.name).ok_or("the release file has no usable name")?;
     let dir = std::env::temp_dir().join("voicedeck-update");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(name);
+    let dest = dir.join(&name);
     let mut resp = base(&asset.api_url, token, "application/octet-stream", Duration::from_secs(600))?;
     let mut reader = resp.body_mut().with_config().limit(400_000_000).reader();
     let mut file = fs::File::create(&dest).map_err(|e| e.to_string())?;
-    io::copy(&mut reader, &mut file).map_err(|e| format!("Download failed: {e}"))?;
+    let copied = io::copy(&mut reader, &mut file).map_err(|e| format!("Download failed: {e}"))?;
+    if asset.size > 0 && copied != asset.size {
+        let _ = fs::remove_file(&dest);
+        return Err(format!(
+            "The download stopped early ({copied} of {} bytes). Try again.",
+            asset.size
+        ));
+    }
     let want = if asset.name.to_lowercase().ends_with(".exe") { b"MZ".as_slice() } else { b"PK".as_slice() };
     let mut head = [0u8; 2];
     io::Read::read_exact(&mut fs::File::open(&dest).map_err(|e| e.to_string())?, &mut head)
@@ -180,5 +195,14 @@ mod tests {
     fn missing_assets_are_fine() {
         let r = parse_release(&json!({"tag_name": "v1.0.0"})).unwrap();
         assert!(r.exe.is_none() && r.apk.is_none());
+    }
+
+    #[test]
+    fn release_names_cannot_escape_the_download_folder() {
+        assert_eq!(safe_name("VoiceDeck_0.2.0_x64-setup.exe").as_deref(), Some("VoiceDeck_0.2.0_x64-setup.exe"));
+        assert_eq!(safe_name("..\\..\\evil.exe").as_deref(), Some("evil.exe"));
+        assert_eq!(safe_name("/tmp/voicedeck.apk").as_deref(), Some("voicedeck.apk"));
+        assert_eq!(safe_name(".."), None);
+        assert_eq!(safe_name(""), None);
     }
 }

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.widget.Toast
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,17 +83,17 @@ private fun Screen() {
     var remind by remember { mutableStateOf(prefs.remindMinutes.toString()) }
     var macs by remember { mutableStateOf(prefs.macs) }
     var task by remember { mutableStateOf("") }
+    var typed by remember { mutableStateOf("") }
+    var startAfterGrant by remember { mutableStateOf(false) }
 
-    LaunchedEffect(ui.lastResult) {
-        // the service fills this in once the PC has told us its address
-        if (macs.isEmpty()) macs = prefs.macs
+    LaunchedEffect(ui.macs) {
+        // The PC reports its hardware address on connect; show the merged list in the field.
+        if (ui.macs.isNotEmpty()) macs = prefs.macs
     }
 
     LaunchedEffect(ui.pairStatus) {
         if (ui.pairStatus.startsWith("Paired")) hosts = prefs.hosts
     }
-
-    val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
 
     fun save() {
         prefs.hosts = hosts
@@ -102,6 +103,18 @@ private fun Screen() {
         prefs.remindMinutes = (remind.toIntOrNull() ?: 2).coerceIn(0, 60)
         prefs.macs = macs.trim()
         if (ui.running) ListenService.reload(ctx)
+        Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show()
+    }
+
+    // If Start was pressed without the microphone permission, start as soon as it is granted.
+    val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (startAfterGrant) {
+            startAfterGrant = false
+            if (granted[Manifest.permission.RECORD_AUDIO] == true) {
+                save()
+                ListenService.start(ctx)
+            }
+        }
     }
 
     Column(
@@ -121,7 +134,7 @@ private fun Screen() {
         Column(Modifier.padding(top = 12.dp)) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             StatusRow("Microphone", micText(ui), bad = ui.mic == MicState.OFF)
-            StatusRow("PC", linkText(ui, prefs.hostList().isEmpty() || prefs.token.isEmpty()))
+            StatusRow("PC", linkText(ui, prefs.hostList().isEmpty() || !prefs.hasAnyToken()))
             StatusRow("AI passthrough", if (ui.passthrough) "On: say the wake phrase, then anything" else "Off")
             StatusRow("Now", ui.stage)
             StatusRow("Last heard", ui.lastHeard.ifEmpty { "nothing yet" })
@@ -141,6 +154,7 @@ private fun Screen() {
                         PackageManager.PERMISSION_GRANTED
                     if (!granted) {
                         // Start only after the microphone is allowed, otherwise Android silences it in the background.
+                        startAfterGrant = true
                         askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
                     } else {
                         save()
@@ -149,6 +163,7 @@ private fun Screen() {
                 }) { Text("Start listening") }
             }
             OutlinedButton(onClick = {
+                startAfterGrant = false
                 askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
             }) { Text("Grant permissions") }
         }
@@ -179,6 +194,22 @@ private fun Screen() {
             }
         }
 
+        Text("Send a command", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
+        Text(
+            "Use this when speech mishears you. The text goes to the PC exactly like a spoken command.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        Field("Command", typed, { typed = it }, hint = "e.g. pause, next song, lights off")
+        Button(
+            enabled = typed.isNotBlank() && ui.running,
+            onClick = {
+                ListenService.send(ctx, typed.trim())
+                typed = ""
+            },
+        ) { Text("Send") }
+
         Text("Commands", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 4.dp))
         val spoken = prefs.phrases.ifEmpty { VoiceEngine.DEFAULT_PHRASES } + VoiceEngine.LOCAL
         Text(
@@ -206,7 +237,7 @@ private fun Screen() {
             modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
         )
         Field("PC hosts (comma separated)", hosts, { hosts = it }, hint = "e.g. desk-win, desk-mac")
-        Field("Port", port, { port = it }, keyboard = KeyboardType.Number)
+        Field("Port", port, { port = it }, hint = "Paired PCs keep their own port.", keyboard = KeyboardType.Number)
         Field("PC hardware address (for waking it)", macs, { macs = it }, hint = "filled in automatically after connecting")
         OutlinedButton(
             onClick = {

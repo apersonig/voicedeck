@@ -29,6 +29,10 @@ pub fn os_name() -> &'static str {
 }
 
 pub(crate) fn token_matches(a: &str, b: &str) -> bool {
+    // A config without a token must never authorise an empty token from a client.
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
     // Constant-time comparison so response timing does not leak the secret.
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let mut diff = (a.len() ^ b.len()) as u8;
@@ -147,4 +151,18 @@ async fn handle(
         ws.send(Message::text(reply.to_string())).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::token_matches;
+
+    #[test]
+    fn empty_tokens_never_match() {
+        assert!(!token_matches("", ""));
+        assert!(!token_matches("secret", ""));
+        assert!(!token_matches("", "secret"));
+        assert!(token_matches("secret", "secret"));
+        assert!(!token_matches("secret", "secreu"));
+    }
 }

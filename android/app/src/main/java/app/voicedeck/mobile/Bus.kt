@@ -20,8 +20,11 @@ data class UiState(
     val micService: Boolean = false,
     val error: String = "",
     val pairStatus: String = "",
-    /** running, paused, done, failed, stopped, or empty when no agent task has run. */
+    /** Hardware addresses reported by the PC, so the Connection field can show them. */
+    val macs: String = "",
+    /** AI pass-through is on: after the wake phrase, anything said becomes a task. */
     val passthrough: Boolean = false,
+    /** running, paused, done, failed, stopped, or empty when no agent task has run. */
     val agentStatus: String = "",
     val agentMessage: String = "",
 )
