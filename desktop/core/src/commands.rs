@@ -24,6 +24,8 @@ pub enum Action {
     Describe,
     /// Plays jarvis.mp3 from the same folder as model.mp3.
     Jarvis,
+    /// "kill <anything>": say "killing <anything>", then play jarvis.mp3.
+    Kill(String),
     VolumeUpBit,
     VolumeDownBit,
     /// Exact volume, 0 to 100.
@@ -114,6 +116,7 @@ pub fn phrases(cfg: &Config) -> Vec<String> {
     let mut out: Vec<String> = builtin().into_iter().map(|(p, _)| p.to_string()).collect();
     // The phone switches to free dictation after this word; the task itself is not in the list.
     out.push("agent".to_string());
+    out.push("kill".to_string()); // the phone then takes down the name
     out.extend(cfg.apps.keys().map(|name| format!("open {}", normalize(name))));
     out
 }
@@ -144,10 +147,24 @@ fn agent_task(text: &str) -> Option<String> {
     (!task.is_empty()).then(|| task.to_string())
 }
 
+/// "kill Bob" -> "Bob", with the original capitalisation.
+fn kill_target(text: &str) -> Option<String> {
+    let t = text.trim();
+    let first = t.split_whitespace().next()?;
+    if !first.eq_ignore_ascii_case("kill") {
+        return None;
+    }
+    let target = t[first.len()..].trim().trim_matches(|c: char| c == '.' || c == ',' || c == '!').trim();
+    (!target.is_empty()).then(|| target.to_string())
+}
+
 pub fn parse(text: &str, cfg: &Config) -> Option<Action> {
     let norm = normalize(text);
     if let Some((_, action)) = builtin().into_iter().find(|(p, _)| *p == norm) {
         return Some(action);
+    }
+    if let Some(target) = kill_target(text) {
+        return Some(Action::Kill(target));
     }
     if let Some(task) = agent_task(text) {
         return Some(Action::Agent(task));
@@ -198,6 +215,9 @@ mod tests {
         assert_eq!(parse("lights off please", &c), Some(Action::LightsOff));
         assert_eq!(parse("Lights Blue", &c), Some(Action::LightsColour("blue")));
         assert_eq!(parse("lights warm", &c), Some(Action::LightsWhite(0)));
+        assert_eq!(parse("kill this guy", &c), Some(Action::Jarvis), "the exact phrase stays silent");
+        assert_eq!(parse("Kill Bob the builder!", &c), Some(Action::Kill("Bob the builder".into())));
+        assert_eq!(parse("kill", &c), None);
         assert_eq!(parse("Approve", &c), Some(Action::Approve));
         assert_eq!(parse("reject", &c), Some(Action::Reject));
         assert!(phrases(&c).contains(&"agent".to_string()));

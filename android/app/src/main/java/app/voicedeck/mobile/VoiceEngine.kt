@@ -119,19 +119,21 @@ class VoiceEngine(
         var listening = false
         var dictRec: Recognizer? = null // free speech, used only to take down an agent task
         var dictating = false
+        var dictPrefix = "agent" // what to put in front of the dictated words
         var deadline = 0L
         val buf = ShortArray(RATE / 10) // 100 ms
         val waiting = "Waiting for \"$wake\""
         cb.onStage(waiting)
 
-        fun beginDictation(now: Long) {
+        fun beginDictation(now: Long, prefix: String = "agent") {
+            dictPrefix = prefix
             dictRec?.close()
             dictRec = Recognizer(model, RATE.toFloat())
             dictating = true
             listening = false
             deadline = now + DICTATE_MS
             cb.onWoke()
-            cb.onStage("Say the task for the agent")
+            cb.onStage(if (prefix == "kill") "Say who to kill" else "Say the task for the agent")
         }
 
         fun endDictation() {
@@ -148,6 +150,7 @@ class VoiceEngine(
                 ENABLE -> { passthrough = true; cb.onPassthrough(true) }
                 DISABLE -> { passthrough = false; cb.onPassthrough(false) }
                 "agent" -> { beginDictation(now); return true }
+                "kill" -> { beginDictation(now, "kill"); return true }
                 else -> cb.onCommand(text)
             }
             return false
@@ -182,8 +185,10 @@ class VoiceEngine(
                     }
                     if (task.isNotEmpty()) {
                         cb.onHeard(task)
-                        if (passthrough && task in CONTROL) {
-                            route(task, now) // "stop agent", "approve" etc. still act as commands
+                        if (dictPrefix == "kill") {
+                            cb.onCommand("kill $task")
+                        } else if (passthrough && (task in CONTROL || task.startsWith("kill "))) {
+                            route(task, now) // "stop agent", "approve", "kill ..." still act as commands
                         } else {
                             cb.onCommand("agent $task")
                         }
@@ -280,7 +285,7 @@ class VoiceEngine(
             "lights on", "lights off", "lights brighter", "lights dimmer", "lights red",
             "lights orange", "lights yellow", "lights green", "lights cyan", "lights blue",
             "lights purple", "lights pink", "lights warm", "lights white", "lights cool",
-            "approve", "reject", "agent",
+            "approve", "reject", "agent", "kill",
         )
     }
 }

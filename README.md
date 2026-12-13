@@ -181,3 +181,10 @@ One-time setup:
 Region codes: us (western America), ueus (eastern America), eu, in, cn. The secret stays on your PC; the phone never sees it.
 
 Untested against real Tuya servers: the request signing matches an independent reference, but the first real run may show a Tuya error message on your phone. Send it to me and I'll adjust.
+
+## Kill
+
+- "hey jarvis, kill this guy" plays `jarvis.mp3` straight away.
+- "hey jarvis, kill", wait for the buzz, then say a name or any words: the PC says "killing <what you said>" through its speakers, then plays `jarvis.mp3`.
+
+The speech recogniser can't catch arbitrary words in the same breath as the wake phrase, which is why the name comes after the buzz.

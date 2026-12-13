@@ -91,6 +91,10 @@ impl Executor for SystemExecutor {
                 self.lights.run(LightCmd::Colour(hue))
             }
             LightsWhite(n) => self.lights.run(LightCmd::White(*n)),
+            Kill(target) => {
+                speak(&format!("killing {target}"))?;
+                model::play_sound(&self.jarvis_sound).map(|_| format!("Killed {target}"))
+            }
             Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
             AgentStop => self.agent.control(Control::Stop),
             Approve => self.agent.control(Control::Approve),
@@ -117,6 +121,32 @@ fn keys(k: Key, times: usize) -> Result<(), String> {
         e.key(k, Direction::Click).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Speaks text through the PC speakers and waits until it has finished.
+/// The text is passed in an environment variable so it can never be read as a command.
+fn speak(text: &str) -> Result<(), String> {
+    let clean: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace() || "'-.,".contains(*c))
+        .take(80)
+        .collect();
+    let mut cmd;
+    if cfg!(target_os = "windows") {
+        cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:VOICEDECK_TTS)",
+        ]);
+    } else if cfg!(target_os = "macos") {
+        cmd = Command::new("say");
+        cmd.arg(&clean);
+    } else {
+        return Err("speech is only supported on Windows and macOS".into());
+    }
+    cmd.env("VOICEDECK_TTS", &clean);
+    run(&mut cmd)
 }
 
 /// One small step: a single volume key press on Windows (2 %), 2 points on macOS.
