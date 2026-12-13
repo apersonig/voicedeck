@@ -38,6 +38,18 @@ pub struct Config {
     pub piper_exe: String,
     #[serde(default)]
     pub piper_model: String,
+    /// Speak answers aloud on the PC (time, date, screen descriptions) with the Piper or system voice.
+    #[serde(default = "default_true")]
+    pub speak_replies: bool,
+    /// Look for new versions on GitHub at startup and every few hours.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
+    /// GitHub repo that publishes releases, "owner/name".
+    #[serde(default = "default_repo")]
+    pub update_repo: String,
+    /// Read-only GitHub token (fine-grained, Contents: read on that repo). The repo is private.
+    #[serde(default)]
+    pub update_token: String,
     #[serde(default = "default_num_ctx")]
     pub num_ctx: u32,
     #[serde(default = "default_agent_max_steps")]
@@ -56,6 +68,10 @@ fn default_num_ctx() -> u32 {
 
 fn default_agent_max_steps() -> usize {
     15
+}
+
+fn default_repo() -> String {
+    "apersonig/voicedeck".into()
 }
 
 fn default_true() -> bool {
@@ -94,6 +110,10 @@ impl Config {
             ollama_url: default_ollama_url(),
             ready_sound: default_ready_sound(),
             lights: Default::default(),
+            speak_replies: true,
+            check_updates: true,
+            update_repo: default_repo(),
+            update_token: String::new(),
             tts_command: String::new(),
             piper_exe: String::new(),
             piper_model: String::new(),
@@ -102,6 +122,30 @@ impl Config {
             agent_confirm_start: true,
             agent_debug: true,
         }
+    }
+
+    /// Builds a new config from what the settings screen sent, keeping the secret token if the
+    /// screen did not send one, and refusing values that would break the app.
+    pub fn from_settings(json: serde_json::Value, old: &Config) -> Result<Config, String> {
+        let mut new: Config = serde_json::from_value(json).map_err(|e| format!("Invalid settings: {e}"))?;
+        if new.token.trim().is_empty() {
+            new.token = old.token.clone();
+        }
+        if new.port < 1024 {
+            return Err("Port must be 1024 or higher.".into());
+        }
+        if new.agent_max_steps == 0 || new.agent_max_steps > 100 {
+            return Err("Agent step limit must be between 1 and 100.".into());
+        }
+        if new.num_ctx < 2048 {
+            return Err("Context size must be at least 2048.".into());
+        }
+        new.apps.retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
+        Ok(new)
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        self.save_to(&Self::path())
     }
 
     pub fn path() -> PathBuf {
@@ -172,6 +216,20 @@ mod tests {
         assert_eq!(cfg.model, "qwen2.5vl:7b");
         assert!(cfg.ready_sound.ends_with("model.mp3"));
         assert_eq!((cfg.num_ctx, cfg.agent_max_steps, cfg.agent_confirm_start), (8192, 15, true));
+    }
+
+    #[test]
+    fn settings_round_trip_keeps_the_token_and_rejects_bad_values() {
+        let old = Config::generate();
+        let mut json = serde_json::to_value(&old).unwrap();
+        json["token"] = "".into();
+        json["agent_max_steps"] = 20.into();
+        let new = Config::from_settings(json.clone(), &old).unwrap();
+        assert_eq!((new.token.as_str(), new.agent_max_steps), (old.token.as_str(), 20));
+
+        json["port"] = 80.into();
+        assert!(Config::from_settings(json, &old).is_err());
+        assert!(Config::from_settings(serde_json::json!({"port": "x"}), &old).is_err());
     }
 
     #[test]

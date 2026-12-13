@@ -24,6 +24,7 @@ pub struct SystemExecutor {
     lights: crate::lights::Lights,
     tts_command: String,
     piper: Option<(String, String)>,
+    speak_replies: bool,
     agent_settings: AgentSettings,
 }
 
@@ -37,6 +38,7 @@ impl SystemExecutor {
             hub,
             lights: crate::lights::Lights::new(cfg.lights.clone()),
             tts_command: cfg.tts_command.trim().to_string(),
+            speak_replies: cfg.speak_replies,
             // piper_exe may be left empty when `pip install piper-tts` put "piper" on the PATH.
             piper: (!cfg.piper_model.trim().is_empty()).then(|| {
                 let exe = cfg.piper_exe.trim();
@@ -50,6 +52,16 @@ impl SystemExecutor {
                 ..defaults
             },
         }
+    }
+
+    /// Returns the sentence as the result, and speaks it when spoken replies are on.
+    fn say_now(&self, text: String) -> Result<String, String> {
+        if self.speak_replies {
+            if let Err(e) = speak(&text, &self.tts_command, self.piper.as_ref()) {
+                return Ok(format!("{text} (no voice: {e})"));
+            }
+        }
+        Ok(text)
     }
 
     fn start_agent(&self, task: &str) -> Result<String, String> {
@@ -85,8 +97,18 @@ impl Executor for SystemExecutor {
                 if !model::is_loaded(&self.model)? {
                     return Err("The model isn't loaded. Say \"load model\" first.".into());
                 }
-                crate::agent_io::describe_screen(&self.model)
+                let text = crate::agent_io::describe_screen(&self.model)?;
+                if self.speak_replies {
+                    // Read it out in the background so the answer reaches the phone straight away.
+                    let (words, custom, piper) = (text.clone(), self.tts_command.clone(), self.piper.clone());
+                    std::thread::spawn(move || {
+                        let _ = speak(&words, &custom, piper.as_ref());
+                    });
+                }
+                Ok(text)
             }
+            WhatTime => self.say_now(chrono::Local::now().format("It is %-I:%M %p").to_string()),
+            WhatDate => self.say_now(chrono::Local::now().format("It is %A, %B %-d").to_string()),
             VolumeUpBit => nudge_volume(true).map(|_| "Volume up a bit".into()),
             VolumeDownBit => nudge_volume(false).map(|_| "Volume down a bit".into()),
             SetVolume(n) => set_volume(*n).map(|_| format!("Volume {n}")),

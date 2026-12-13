@@ -1,7 +1,7 @@
 //! WebSocket server. Protocol (JSON text frames):
 //!
 //! phone -> desktop  {"type":"hello","token":"...","device":"pixel"}   (first frame, within 5 s)
-//! desktop -> phone  {"type":"welcome","os":"windows","phrases":[...]}  or  {"type":"error","message":"..."}
+//! desktop -> phone  {"type":"welcome","os":"windows","phrases":[...],"macs":["aa:bb:..."]}  or  {"type":"error","message":"..."}
 //! phone -> desktop  {"type":"command","id":7,"text":"pause"}
 //! desktop -> phone  {"type":"result","id":7,"ok":true,"message":"Play/pause"}
 //!
@@ -96,7 +96,9 @@ async fn handle(
         return Ok(());
     }
 
-    let welcome = json!({"type":"welcome","os":os_name(),"phrases":commands::phrases(&cfg)});
+    // Hardware addresses let the phone wake this PC later (Wake-on-LAN). Looked up once, then cached.
+    let macs = tokio::task::spawn_blocking(crate::net::mac_addresses).await.unwrap_or_default();
+    let welcome = json!({"type":"welcome","os":os_name(),"phrases":commands::phrases(&cfg),"macs":macs});
     ws.send(Message::text(welcome.to_string())).await?;
 
     let mut events = hub.subscribe();

@@ -24,6 +24,8 @@ pub enum Action {
     Describe,
     /// Plays jarvis.mp3 from the same folder as model.mp3.
     Jarvis,
+    WhatTime,
+    WhatDate,
     /// "kill <anything>": say "killing <anything>", then play jarvis.mp3.
     Kill(String),
     VolumeUpBit,
@@ -78,6 +80,8 @@ fn builtin() -> Vec<(&'static str, Action)> {
         ("describe screen", Describe),
         ("what is on screen", Describe),
         ("kill this guy", Jarvis),
+        ("what time is it", WhatTime),
+        ("what is the date", WhatDate),
         ("volume up a bit", VolumeUpBit),
         ("volume down a bit", VolumeDownBit),
         ("volume zero", SetVolume(0)),
@@ -210,6 +214,8 @@ mod tests {
         assert_eq!(parse("agentless", &c), None);
         assert_eq!(parse("stop agent", &c), Some(Action::AgentStop));
         assert_eq!(parse("What is on screen?", &c), Some(Action::Describe));
+        assert_eq!(parse("What time is it?", &c), Some(Action::WhatTime));
+        assert_eq!(parse("what is the date", &c), Some(Action::WhatDate));
         assert_eq!(parse("Kill this guy", &c), Some(Action::Jarvis));
         assert_eq!(parse("Volume forty", &c), Some(Action::SetVolume(40)));
         assert_eq!(parse("lights off please", &c), Some(Action::LightsOff));

@@ -50,6 +50,7 @@ async fn good_token_gets_phrases_and_can_run_commands() {
     let welcome = next_json(&mut ws).await;
     assert_eq!(welcome["type"], "welcome");
     assert!(welcome["phrases"].as_array().unwrap().iter().any(|p| p == "open notepad"));
+    assert!(welcome["macs"].is_array(), "the phone needs these to wake the PC");
 
     ws.send(Message::text(json!({"type":"command","id":1,"text":"Pause"}).to_string()))
         .await
