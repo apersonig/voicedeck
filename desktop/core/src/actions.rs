@@ -23,6 +23,7 @@ pub struct SystemExecutor {
     jarvis_sound: std::path::PathBuf,
     lights: crate::lights::Lights,
     tts_command: String,
+    piper: Option<(String, String)>,
     agent_settings: AgentSettings,
 }
 
