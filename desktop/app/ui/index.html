@@ -184,7 +184,7 @@
     $('token').textContent = i.token;
     $('cfg').textContent = i.config_path;
     $('server').textContent = i.listening
-      ? 'Listening on ' + (i.address || (i.bind + ':' + i.port))
+      ? 'Listening on ' + i.address
       : (i.server_error ? 'Not listening: ' + i.server_error : 'Starting…');
     $('macs').textContent = (i.macs && i.macs.length) ? i.macs.join(', ') : 'none found';
     $('copymac').disabled = !(i.macs && i.macs.length);

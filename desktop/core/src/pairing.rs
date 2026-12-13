@@ -111,40 +111,6 @@ pub fn build_payload(port: u16, code: &[u8; 5], host: &str) -> Vec<u8> {
     p
 }
 
-/// This PC's Tailscale IPv4 address if the CLI is available, else its host name.
-pub fn detect_host() -> Option<String> {
-    for exe in [
-        "tailscale",
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-        r"C:\Program Files\Tailscale\tailscale.exe",
-    ] {
-        let mut cmd = Command::new(exe);
-        cmd.args(["ip", "-4"]);
-        crate::actions::quiet(&mut cmd);
-        if let Ok(out) = cmd.output() {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                if let Some(line) = text.lines().next() {
-                    let ip = line.trim();
-                    if ip.parse::<std::net::Ipv4Addr>().is_ok() {
-                        return Some(ip.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if let Ok(name) = std::env::var("COMPUTERNAME") {
-        if !name.is_empty() {
-            return Some(name);
-        }
-    }
-    let mut cmd = Command::new("hostname");
-    crate::actions::quiet(&mut cmd);
-    let out = cmd.output().ok()?;
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if name.is_empty() { None } else { Some(name) }
-}
-
 pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut w = Vec::with_capacity(44 + data_len as usize);

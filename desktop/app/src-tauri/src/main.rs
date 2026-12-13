@@ -17,7 +17,6 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 #[derive(Default)]
 struct ServerState {
     listening: AtomicBool,
-    address: Mutex<String>,
     error: Mutex<String>,
 }
 
@@ -64,7 +63,12 @@ fn info(cfg: tauri::State<'_, Arc<Config>>, status: tauri::State<'_, Arc<ServerS
         macs: deck_core::net::mac_addresses(),
         listening: status.listening.load(Ordering::SeqCst),
         server_error: status.error.lock().unwrap().clone(),
-        address: status.address.lock().unwrap().clone(),
+        // 0.0.0.0 is not an address a phone can open. Show the one pairing would use.
+        address: deck_core::net::reachable_address(
+            &cfg.bind,
+            cfg.port,
+            deck_core::net::host_for_bind(&cfg.bind).as_deref(),
+        ),
         lights_ready: cfg.lights.configured(),
     }
 }
@@ -79,7 +83,7 @@ fn pair_phone(
     let done = pairing_slot
         .begin()
         .ok_or("The pairing sound is already playing. Wait for it to finish, then try again.")?;
-    let host = pairing::detect_host()
+    let host = deck_core::net::host_for_bind(&cfg.bind)
         .ok_or("Could not work out this PC's address. Is Tailscale running?")?;
     let wav = pairing::pairing_wav(&cfg, &pair, &host);
     let state = pair.inner().clone();
@@ -331,7 +335,6 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 match tokio::net::TcpListener::bind((c.bind.as_str(), c.port)).await {
                     Ok(listener) => {
-                        *st.address.lock().unwrap() = format!("{}:{}", c.bind, c.port);
                         st.listening.store(true, Ordering::SeqCst);
                         if let Err(e) = server::serve(listener, c, exec, p, hub).await {
                             *st.error.lock().unwrap() = e.to_string();

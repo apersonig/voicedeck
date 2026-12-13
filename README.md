@@ -234,7 +234,7 @@ It only works when:
 
 Open it from the tray icon ("Pair a phone / info"). Tabs: Status (server state, connection details, wake address, pairing, voice test), Commands (everything you can say), Settings (voice, model, agent, lights, apps, connection, updates), Updates. Settings are saved to config.json and take effect after a restart (the Restart button appears after saving).
 
-The Status tab shows whether the phone server is listening. If the port is already in use, it shows the error there instead of failing silently. The wake address is what the phone needs for "wake computer"; it fills the field itself after the first connection.
+The Status tab shows whether the phone server is listening, and the address the phone should use. With "0.0.0.0" as the listen address, it shows this PC's own address (the same one the pairing sound carries). If the port is already in use, it shows the error there instead of failing silently. The wake address is what the phone needs for "wake computer"; it fills the field itself after the first connection.
 
 ## Updates
 
