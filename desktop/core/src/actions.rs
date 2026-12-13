@@ -22,6 +22,7 @@ pub struct SystemExecutor {
     pub hub: Arc<Hub>,
     jarvis_sound: std::path::PathBuf,
     lights: crate::lights::Lights,
+    tts_command: String,
     agent_settings: AgentSettings,
 }
 
@@ -34,6 +35,7 @@ impl SystemExecutor {
             agent: Arc::new(AgentHandle::new()),
             hub,
             lights: crate::lights::Lights::new(cfg.lights.clone()),
+            tts_command: cfg.tts_command.trim().to_string(),
             jarvis_sound: std::path::Path::new(&cfg.ready_sound).with_file_name("jarvis.mp3"),
             agent_settings: AgentSettings {
                 max_steps: cfg.agent_max_steps,
@@ -92,7 +94,7 @@ impl Executor for SystemExecutor {
             }
             LightsWhite(n) => self.lights.run(LightCmd::White(*n)),
             Kill(target) => {
-                speak(&format!("killing {target}"))?;
+                speak(&format!("killing {target}"), &self.tts_command)?;
                 model::play_sound(&self.jarvis_sound).map(|_| format!("Killed {target}"))
             }
             Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
@@ -125,13 +127,16 @@ fn keys(k: Key, times: usize) -> Result<(), String> {
 
 /// Speaks text through the PC speakers and waits until it has finished.
 /// The text is passed in an environment variable so it can never be read as a command.
-fn speak(text: &str) -> Result<(), String> {
+fn speak(text: &str, custom: &str) -> Result<(), String> {
     let clean: String = text
         .chars()
         .filter(|c| c.is_alphanumeric() || c.is_whitespace() || "'-.,".contains(*c))
         .take(80)
         .collect();
     let mut cmd;
+    if !custom.is_empty() {
+        return speak_with(custom, &clean);
+    }
     if cfg!(target_os = "windows") {
         cmd = Command::new("powershell");
         cmd.args([
@@ -147,6 +152,28 @@ fn speak(text: &str) -> Result<(), String> {
     }
     cmd.env("VOICEDECK_TTS", &clean);
     run(&mut cmd)
+}
+
+/// Runs the user's own speech program. The text never becomes part of the command line.
+fn speak_with(command: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd;
+    if cfg!(target_os = "windows") {
+        cmd = Command::new("cmd");
+        cmd.args(["/C", command]);
+    } else {
+        cmd = Command::new("sh");
+        cmd.args(["-c", command]);
+    }
+    quiet(&mut cmd);
+    cmd.env("VOICEDECK_TTS", text).stdin(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not start tts_command: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes()); // closing stdin lets the program see the end
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("tts_command exited with {status}")) }
 }
 
 /// One small step: a single volume key press on Windows (2 %), 2 points on macOS.

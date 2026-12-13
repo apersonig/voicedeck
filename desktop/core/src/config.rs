@@ -27,6 +27,11 @@ pub struct Config {
     /// Smart Life / Tuya lights. Fill in after creating a Tuya cloud project (see README).
     #[serde(default)]
     pub lights: crate::lights::LightsConfig,
+    /// Optional program that speaks for "kill <name>". It receives the text in the VOICEDECK_TTS
+    /// environment variable and on standard input, and must finish when the speech has played.
+    /// Empty = the built-in system voice.
+    #[serde(default)]
+    pub tts_command: String,
     #[serde(default = "default_num_ctx")]
     pub num_ctx: u32,
     #[serde(default = "default_agent_max_steps")]
@@ -83,6 +88,7 @@ impl Config {
             ollama_url: default_ollama_url(),
             ready_sound: default_ready_sound(),
             lights: Default::default(),
+            tts_command: String::new(),
             num_ctx: default_num_ctx(),
             agent_max_steps: default_agent_max_steps(),
             agent_confirm_start: true,

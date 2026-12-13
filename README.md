@@ -188,3 +188,7 @@ Untested against real Tuya servers: the request signing matches an independent r
 - "hey jarvis, kill", wait for the buzz, then say a name or any words: the PC says "killing <what you said>" through its speakers, then plays `jarvis.mp3`.
 
 The speech recogniser can't catch arbitrary words in the same breath as the wake phrase, which is why the name comes after the buzz.
+
+### Custom voice for "kill"
+
+Set `tts_command` in config.json to a program that speaks the text. It receives the words in the `VOICEDECK_TTS` environment variable and on standard input, and must exit when the audio has finished. Example: `"tts_command": "python C:\\tts\\speak.py"`. Leave it empty to use the system voice. If the program fails, the phone shows its error.
