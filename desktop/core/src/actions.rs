@@ -69,21 +69,38 @@ impl SystemExecutor {
         if lower.starts_with("do:") {
             let mut done = Vec::new();
             for part in split_chain(&r[3..]) {
-                let action = crate::commands::parse(&part, &self.plain).ok_or(format!("\"{part}\" is not a command"))?;
-                done.push(self.run(&action)?);
+                done.push(self.chain_step(&part)?);
             }
             return Ok(done.join("; "));
         }
-        let path = std::path::Path::new(r.trim_matches('"'));
-        let is_audio = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| matches!(e.to_lowercase().as_str(), "mp3" | "wav" | "m4a" | "wma"))
-            .unwrap_or(false);
-        if is_audio {
-            return model::play_sound(path).map(|_| "Played the sound".into());
+        if audio_path(r).is_some() {
+            return self.play_file(r);
         }
         speak(r, &self.tts_command, self.piper.as_ref()).map(|_| r.to_string())
+    }
+
+    fn play_file(&self, path: &str) -> Result<String, String> {
+        let p = std::path::Path::new(path.trim().trim_matches('"'));
+        model::play_sound(p).map(|_| "Played the sound".into())
+    }
+
+    /// One step of a "do:" chain: say:, play:, wait: or any ordinary command.
+    fn chain_step(&self, part: &str) -> Result<String, String> {
+        let lower = part.to_lowercase();
+        if lower.starts_with("say:") {
+            let text = part[4..].trim();
+            return speak(text, &self.tts_command, self.piper.as_ref()).map(|_| format!("Said: {text}"));
+        }
+        if lower.starts_with("play:") {
+            return self.play_file(&part[5..]);
+        }
+        if lower.starts_with("wait:") {
+            let secs: f32 = part[5..].trim().trim_end_matches('s').trim().parse().map_err(|_| format!("\"{part}\": wait needs a number of seconds"))?;
+            std::thread::sleep(std::time::Duration::from_secs_f32(secs.clamp(0.0, 60.0)));
+            return Ok(format!("Waited {secs} s"));
+        }
+        let action = crate::commands::parse(part, &self.plain).ok_or(format!("\"{part}\" is not a command"))?;
+        self.run(&action)
     }
 
     /// Returns the sentence as the result, and speaks it when spoken replies are on.
@@ -292,9 +309,18 @@ const SASS: [&str; 5] = [
     "Wow. You could have just said stop.",
 ];
 
-/// "lights off, volume thirty; show desktop" -> three commands.
+/// The path if the text names an audio file.
+fn audio_path(text: &str) -> Option<&std::path::Path> {
+    let path = std::path::Path::new(text.trim().trim_matches('"'));
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    matches!(ext.as_str(), "mp3" | "wav" | "m4a" | "wma").then_some(path)
+}
+
+/// Steps of a "do:" response. Separated by semicolons if there are any (so spoken text may contain
+/// commas), otherwise by commas: "lights off, volume thirty".
 fn split_chain(text: &str) -> Vec<String> {
-    text.split([',', ';']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    let sep: &[char] = if text.contains(';') { &[';'] } else { &[','] };
+    text.split(sep).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 /// One small step: a single volume key press on Windows (2 %), 2 points on macOS.
@@ -445,7 +471,13 @@ mod chain_tests {
 
     #[test]
     fn chains_split_on_commas_and_semicolons() {
-        assert_eq!(split_chain(" lights off, volume thirty; show desktop,, "), vec!["lights off", "volume thirty", "show desktop"]);
+        assert_eq!(split_chain(" lights off, volume thirty,, show desktop "), vec!["lights off", "volume thirty", "show desktop"]);
+        assert_eq!(
+            split_chain("open spotify; say: Opening spotify, and playing your playlist.; play: C:\\a\\vinyl.mp3; play pause"),
+            vec!["open spotify", "say: Opening spotify, and playing your playlist.", "play: C:\\a\\vinyl.mp3", "play pause"]
+        );
+        assert!(super::audio_path("\"C:\\x\\vinyl.MP3\"").is_some());
+        assert!(super::audio_path("hello there").is_none());
         assert!(split_chain("  ").is_empty());
     }
 }

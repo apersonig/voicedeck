@@ -244,6 +244,7 @@ In the PC app, Settings, My commands: add a prompt (what you say after the wake 
 - Plain text is spoken aloud, e.g. prompt "good morning", response "Good morning, boss".
 - A path to an audio file (mp3, wav, m4a) plays it.
 - `do: lights off, volume thirty` runs those commands one after another.
+  Inside `do:` you can also use `say: some words`, `play: C:\path\file.mp3` and `wait: 3` (seconds). Separate steps with semicolons if any step contains a comma, e.g. `do: open spotify; say: Opening Spotify, and playing your playlist.; play: C:\Users\you\Documents\vinyl.mp3; play pause`.
 - `agent: open spotify and play my liked songs` gives the screen agent a task (model must be loaded).
 
 Prompts can't repeat a built-in command or start with "kill", "agent" or "open". Use ordinary English words, because the phone only recognises words its speech model knows. After saving and restarting the PC app, the phone picks up the new prompts the next time it connects.

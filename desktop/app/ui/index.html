@@ -243,7 +243,7 @@
     const f = $('form');
     const h = document.createElement('h2'); h.textContent = 'My commands'; f.appendChild(h);
     const p = document.createElement('p');
-    p.textContent = 'Prompt is what you say after the wake phrase. Response is what happens: plain text is spoken aloud; a path to an audio file (mp3, wav) plays it; "do: lights off, volume thirty" runs those commands; "agent: open spotify" gives the screen agent a task. Use ordinary English words for prompts so the phone can recognise them.';
+    p.textContent = 'Prompt is what you say after the wake phrase. Response is what happens: plain text is spoken aloud; a path to an audio file (mp3, wav) plays it; "do: lights off, volume thirty" runs those commands (inside do: you can also use say: some words, play: C:\\path\\file.mp3 and wait: 3; separate steps with semicolons if a step contains a comma); "agent: open spotify" gives the screen agent a task. Use ordinary English words for prompts so the phone can recognise them.';
     f.appendChild(p);
     const head = document.createElement('div'); head.className = 'custom-head';
     head.innerHTML = '<span>Prompt</span><span>Response</span><span></span>'; f.appendChild(head);
