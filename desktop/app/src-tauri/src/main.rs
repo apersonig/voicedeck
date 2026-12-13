@@ -1,12 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use deck_core::{pairing, server, Config, PairState, SystemExecutor};
+use deck_core::{commands, pairing, server, update, Action, Config, Executor, PairState, SystemExecutor};
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    Manager, WindowEvent,
+    Emitter, Manager, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -44,6 +44,130 @@ fn pair_phone(
     ))
 }
 
+#[derive(Serialize, Clone)]
+struct UpdateInfo {
+    current: String,
+    latest: String,
+    newer: bool,
+    notes: String,
+    page: String,
+    has_installer: bool,
+    has_apk: bool,
+}
+
+type Latest = Mutex<Option<update::Release>>;
+
+fn lookup(cfg: &Config, current: &str) -> Result<(UpdateInfo, update::Release), String> {
+    if cfg.update_token.trim().is_empty() {
+        return Err("Add a GitHub token in Settings first. The repo is private, so updates can't be read without one.".into());
+    }
+    let r = update::latest(&cfg.update_repo, &cfg.update_token)?;
+    let info = UpdateInfo {
+        current: current.to_string(),
+        latest: r.version().to_string(),
+        newer: update::newer(r.version(), current),
+        notes: r.notes.clone(),
+        page: r.page.clone(),
+        has_installer: r.exe.is_some(),
+        has_apk: r.apk.is_some(),
+    };
+    Ok((info, r))
+}
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn get_settings(cfg: tauri::State<'_, Arc<Config>>) -> Result<serde_json::Value, String> {
+    serde_json::to_value(&**cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_settings(settings: serde_json::Value, cfg: tauri::State<'_, Arc<Config>>) -> Result<String, String> {
+    let new = Config::from_settings(settings, &cfg)?;
+    new.save().map_err(|e| format!("Could not write the config file: {e}"))?;
+    Ok("Saved. Restart VoiceDeck to apply the changes.".into())
+}
+
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+    app.restart();
+}
+
+#[tauri::command]
+fn list_commands(cfg: tauri::State<'_, Arc<Config>>) -> Vec<String> {
+    let mut v = commands::phrases(&cfg);
+    v.extend(["enable ai passthrough", "disable ai passthrough", "wake computer"].map(String::from));
+    v
+}
+
+#[tauri::command]
+async fn speak_test(exec: tauri::State<'_, Arc<SystemExecutor>>) -> Result<String, String> {
+    let exec = exec.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || exec.run(&Action::WhatTime))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn check_update(
+    app: tauri::AppHandle,
+    cfg: tauri::State<'_, Arc<Config>>,
+    latest: tauri::State<'_, Latest>,
+) -> Result<UpdateInfo, String> {
+    let (cfg, current) = (cfg.inner().clone(), app.package_info().version.to_string());
+    let (info, release) = tauri::async_runtime::spawn_blocking(move || lookup(&cfg, &current))
+        .await
+        .map_err(|e| e.to_string())??;
+    *latest.lock().unwrap() = Some(release);
+    Ok(info)
+}
+
+/// Downloads the new Windows installer, starts it, and closes this app so it can be replaced.
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    cfg: tauri::State<'_, Arc<Config>>,
+    latest: tauri::State<'_, Latest>,
+) -> Result<(), String> {
+    if !cfg!(target_os = "windows") {
+        return Err("Automatic install is only available on Windows.".into());
+    }
+    let asset = latest.lock().unwrap().as_ref().and_then(|r| r.exe.clone()).ok_or("No installer in the latest release. Check for updates first.")?;
+    let token = cfg.update_token.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || update::download(&asset, &token))
+        .await
+        .map_err(|e| e.to_string())??;
+    std::process::Command::new(&path)
+        .spawn()
+        .map_err(|e| format!("Could not start the installer: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Saves the phone app (.apk) from the latest release into Downloads, to copy to the phone.
+#[tauri::command]
+async fn download_apk(
+    app: tauri::AppHandle,
+    cfg: tauri::State<'_, Arc<Config>>,
+    latest: tauri::State<'_, Latest>,
+) -> Result<String, String> {
+    let asset = latest.lock().unwrap().as_ref().and_then(|r| r.apk.clone()).ok_or("No phone app in the latest release.")?;
+    let token = cfg.update_token.clone();
+    let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let tmp = update::download(&asset, &token)?;
+        let dest = downloads.join(&asset.name);
+        std::fs::copy(&tmp, &dest).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&tmp);
+        Ok(format!("Saved to {}", dest.display()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     let cfg = Arc::new(Config::load_or_create().expect("could not load or create config"));
     let pair = Arc::new(PairState::new());
@@ -55,7 +179,20 @@ fn main() {
         ))
         .manage(cfg.clone())
         .manage(pair.clone())
-        .invoke_handler(tauri::generate_handler![info, pair_phone])
+        .manage(Latest::new(None))
+        .invoke_handler(tauri::generate_handler![
+            info,
+            pair_phone,
+            app_version,
+            get_settings,
+            save_settings,
+            restart_app,
+            list_commands,
+            speak_test,
+            check_update,
+            install_update,
+            download_apk
+        ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -65,6 +202,28 @@ fn main() {
             let hub = Arc::new(deck_core::hub::Hub::new());
             let exec = Arc::new(SystemExecutor::from_config(&cfg, hub.clone()));
             let agent = exec.agent.clone();
+            app.manage(exec.clone());
+
+            // Look for updates shortly after start and then every six hours; tell the window and the phone once per version.
+            if cfg.check_updates && !cfg.update_token.trim().is_empty() {
+                let (handle, cfg2, hub2) = (app.handle().clone(), cfg.clone(), hub.clone());
+                tauri::async_runtime::spawn(async move {
+                    let mut told = String::new();
+                    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                    loop {
+                        let (c, current) = (cfg2.clone(), handle.package_info().version.to_string());
+                        if let Ok(Ok((info, release))) = tauri::async_runtime::spawn_blocking(move || lookup(&c, &current)).await {
+                            if info.newer && told != info.latest {
+                                told = info.latest.clone();
+                                *handle.state::<Latest>().lock().unwrap() = Some(release);
+                                let _ = handle.emit("update-available", info.clone());
+                                hub2.send(serde_json::json!({"type":"update","version":info.latest,"message":format!("VoiceDeck {} is available", info.latest)}).to_string());
+                            }
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                    }
+                });
+            }
             let c = cfg.clone();
             let p = pair.clone();
             tauri::async_runtime::spawn(async move {

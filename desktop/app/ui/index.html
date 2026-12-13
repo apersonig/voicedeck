@@ -13,6 +13,7 @@
     --line: #c9d0d3;
     --accent: #0b5d4b;
     --accent-ink: #ffffff;
+    --bad: #a3261a;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -23,69 +24,256 @@
       --line: #3a4750;
       --accent: #5cc9ac;
       --accent-ink: #0b1a16;
+      --bad: #ff8d80;
     }
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    padding: 24px;
-    background: var(--bg);
-    color: var(--ink);
-    font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
-  }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  p { margin: 0 0 20px; color: var(--muted); }
-  dl { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  header { padding: 20px 28px 0; display: flex; align-items: baseline; gap: 12px; }
+  header h1 { font-size: 20px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  .banner { margin: 12px 28px 0; padding: 10px 14px; border: 1px solid var(--accent); border-radius: 6px; display: none; align-items: center; justify-content: space-between; gap: 12px; }
+  .banner.show { display: flex; }
+  nav { display: flex; gap: 4px; padding: 12px 28px 0; border-bottom: 1px solid var(--line); }
+  nav button { font: inherit; background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 12px; color: var(--muted); cursor: pointer; margin-bottom: -1px; }
+  nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  main { padding: 20px 28px 40px; max-width: 760px; }
+  section[hidden] { display: none; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  h2:first-child { margin-top: 0; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  dl { margin: 0 0 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
   .row { padding: 12px 16px; border-bottom: 1px solid var(--line); }
   .row:last-child { border-bottom: 0; }
   dt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
   dd { margin: 2px 0 0; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 14px; }
-  .token-line { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-  button {
-    font: inherit; padding: 6px 14px; border-radius: 6px; cursor: pointer;
-    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+  .line { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .btn { font: inherit; padding: 6px 14px; border-radius: 6px; cursor: pointer; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); }
+  .btn.quiet { background: transparent; color: var(--ink); border-color: var(--line); }
+  .btn[disabled] { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  .msg { font-size: 13px; color: var(--muted); margin: 6px 0 0; white-space: pre-wrap; }
+  .msg.bad { color: var(--bad); }
+  .field { display: grid; grid-template-columns: 200px 1fr; gap: 4px 16px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: start; }
+  .field label { font-weight: 600; padding-top: 5px; }
+  .field .help { grid-column: 2; font-size: 12.5px; color: var(--muted); margin: 0; }
+  input[type=text], input[type=password], input[type=number], select, textarea {
+    font: inherit; width: 100%; padding: 6px 8px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px;
   }
-  button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-  .pair { margin-top: 20px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-  #pairmsg { margin: 0; font-size: 13px; color: var(--muted); }
-  .hint { margin-top: 20px; font-size: 13px; color: var(--muted); }
+  textarea { font-family: ui-monospace, Consolas, monospace; font-size: 13px; min-height: 84px; }
+  input[type=checkbox] { width: 18px; height: 18px; margin-top: 7px; }
+  .cmds { columns: 2; column-gap: 32px; padding: 0; margin: 0; list-style: none; }
+  .cmds li { padding: 3px 0; break-inside: avoid; font-family: ui-monospace, Consolas, monospace; font-size: 13.5px; }
+  pre { white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 13px/1.5 system-ui, sans-serif; margin: 8px 0; }
+  @media (max-width: 700px) { .field { grid-template-columns: 1fr; } .field .help { grid-column: 1; } .cmds { columns: 1; } }
 </style>
 </head>
 <body>
-  <h1>VoiceDeck is running</h1>
-  <p>Enter these in the phone app. It runs in the tray; closing this window does not stop it.</p>
-  <dl>
-    <div class="row"><dt>This system</dt><dd id="os">…</dd></div>
-    <div class="row"><dt>Port</dt><dd id="port">…</dd></div>
-    <div class="row">
-      <dt>Token</dt>
-      <div class="token-line"><dd id="token">…</dd><button id="copy" type="button">Copy</button></div>
+<header><h1>VoiceDeck</h1><span id="ver"></span></header>
+<div class="banner" id="banner"><span id="bannertext"></span><button class="btn" id="gotoupdate" type="button">View update</button></div>
+<nav role="tablist" id="tabs">
+  <button role="tab" data-tab="status" aria-selected="true">Status</button>
+  <button role="tab" data-tab="commands" aria-selected="false">Commands</button>
+  <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+  <button role="tab" data-tab="updates" aria-selected="false">Updates</button>
+</nav>
+<main>
+  <section id="tab-status">
+    <h2>Connection</h2>
+    <p>Enter these in the phone app, or pair by sound. VoiceDeck keeps running in the tray when this window is closed.</p>
+    <dl>
+      <div class="row"><dt>This system</dt><dd id="os">…</dd></div>
+      <div class="row"><dt>Port</dt><dd id="port">…</dd></div>
+      <div class="row"><dt>Token</dt><div class="line"><dd id="token">…</dd><button class="btn quiet" id="copy" type="button">Copy</button></div></div>
+      <div class="row"><dt>Config file</dt><dd id="cfg">…</dd></div>
+    </dl>
+    <div class="actions"><button class="btn" id="pair" type="button">Pair a phone by sound</button></div>
+    <p class="msg" id="pairmsg">On the phone, tap "Pair by sound" first, then press this.</p>
+    <h2>Voice check</h2>
+    <div class="actions"><button class="btn quiet" id="speak" type="button">Say the time</button></div>
+    <p class="msg" id="speakmsg">Plays through the Piper voice if set, otherwise the system voice.</p>
+  </section>
+
+  <section id="tab-commands" hidden>
+    <h2>What you can say</h2>
+    <p>Say the wake phrase, then one of these. After "agent" or "kill", wait for the buzz and then speak. "wake computer", "enable ai passthrough" and "disable ai passthrough" are handled on the phone.</p>
+    <ul class="cmds" id="cmdlist"></ul>
+  </section>
+
+  <section id="tab-settings" hidden>
+    <form id="form"></form>
+    <div class="actions">
+      <button class="btn" id="save" type="button">Save settings</button>
+      <button class="btn quiet" id="restart" type="button" hidden>Restart now</button>
     </div>
-    <div class="row"><dt>Config file</dt><dd id="cfg">…</dd></div>
-  </dl>
-  <div class="pair">
-    <button id="pair" type="button">Pair a phone by sound</button>
-    <p id="pairmsg">On the phone, tap "Pair by sound" first, then press this.</p>
-  </div>
-  <p class="hint">Use this machine's Tailscale name or 100.x address as the host. Edit the config file to add apps you can open by voice.</p>
+    <p class="msg" id="savemsg">Changes apply after VoiceDeck restarts.</p>
+  </section>
+
+  <section id="tab-updates" hidden>
+    <h2>Updates</h2>
+    <p id="updinfo">Checking needs a read-only GitHub token (Settings, Updates), because the project is private.</p>
+    <div class="actions">
+      <button class="btn" id="check" type="button">Check for updates</button>
+      <button class="btn" id="install" type="button" hidden>Download and install</button>
+      <button class="btn quiet" id="apk" type="button" hidden>Save phone app to Downloads</button>
+    </div>
+    <p class="msg" id="updmsg"></p>
+    <pre id="notes" hidden></pre>
+  </section>
+</main>
 <script>
   const { invoke } = window.__TAURI__.core;
-  document.getElementById('pair').onclick = async () => {
-    const msg = document.getElementById('pairmsg');
-    try { msg.textContent = await invoke('pair_phone'); }
-    catch (e) { msg.textContent = 'Could not start pairing: ' + e; }
-  };
-  invoke('info').then(i => {
-    document.getElementById('os').textContent = i.os;
-    document.getElementById('port').textContent = i.port;
-    document.getElementById('token').textContent = i.token;
-    document.getElementById('cfg').textContent = i.config_path;
-    document.getElementById('copy').onclick = async (e) => {
+  const $ = (id) => document.getElementById(id);
+
+  // ---- tabs ----
+  function show(name) {
+    document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+    document.querySelectorAll('main > section').forEach((s) => (s.hidden = s.id !== 'tab-' + name));
+  }
+  document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+  $('gotoupdate').onclick = () => show('updates');
+
+  // ---- status ----
+  invoke('app_version').then((v) => ($('ver').textContent = 'version ' + v));
+  invoke('info').then((i) => {
+    $('os').textContent = i.os;
+    $('port').textContent = i.port;
+    $('token').textContent = i.token;
+    $('cfg').textContent = i.config_path;
+    $('copy').onclick = async (e) => {
       await navigator.clipboard.writeText(i.token);
       e.target.textContent = 'Copied';
       setTimeout(() => (e.target.textContent = 'Copy'), 1500);
     };
   });
+  $('pair').onclick = async () => {
+    try { $('pairmsg').textContent = await invoke('pair_phone'); }
+    catch (e) { $('pairmsg').textContent = 'Could not start pairing: ' + e; }
+  };
+  $('speak').onclick = async () => {
+    $('speakmsg').className = 'msg';
+    $('speakmsg').textContent = 'Speaking…';
+    try { $('speakmsg').textContent = await invoke('speak_test'); }
+    catch (e) { $('speakmsg').className = 'msg bad'; $('speakmsg').textContent = String(e); }
+  };
+
+  // ---- commands ----
+  invoke('list_commands').then((list) => {
+    $('cmdlist').innerHTML = '';
+    list.forEach((c) => { const li = document.createElement('li'); li.textContent = c; $('cmdlist').appendChild(li); });
+  });
+
+  // ---- settings ----
+  const SECTIONS = [
+    ['Voice', [
+      { k: 'speak_replies', t: 'check', l: 'Speak answers aloud', h: 'Time, date and screen descriptions are read out on this PC.' },
+      { k: 'piper_model', t: 'text', l: 'Piper voice file', h: 'Full path of the .onnx file, e.g. C:\\piper\\en_US-danny-low.onnx. Leave empty for the system voice.' },
+      { k: 'piper_exe', t: 'text', l: 'Piper program', h: 'Only needed if the "piper" command is not on the PATH.' },
+      { k: 'tts_command', t: 'text', l: 'Custom voice command', h: 'Advanced. Used when no Piper voice is set. Text arrives in VOICEDECK_TTS and on standard input.' },
+    ]],
+    ['AI model', [
+      { k: 'model', t: 'text', l: 'Model name', h: 'Ollama tag loaded by "load model".' },
+      { k: 'ollama_url', t: 'text', l: 'Ollama address' },
+      { k: 'num_ctx', t: 'number', l: 'Context size', h: '8192 suits an 8 GB graphics card. Raise only if you have memory to spare.' },
+      { k: 'ready_sound', t: 'text', l: 'Model ready sound', h: 'Played when the model has loaded.' },
+    ]],
+    ['Screen agent', [
+      { k: 'agent_confirm_start', t: 'check', l: 'Ask before starting', h: 'Recommended. Speech can be misheard.' },
+      { k: 'agent_max_steps', t: 'number', l: 'Step limit', h: 'The agent stops after this many actions (1 to 100).' },
+      { k: 'agent_debug', t: 'check', l: 'Save debug screenshots', h: 'Written to the temp folder, voicedeck-agent.' },
+    ]],
+    ['Lights (Smart Life / Tuya)', [
+      { k: 'lights.access_id', t: 'text', l: 'Access ID' },
+      { k: 'lights.access_secret', t: 'password', l: 'Access secret' },
+      { k: 'lights.region', t: 'select', l: 'Data centre', o: [['us', 'Western America'], ['ueus', 'Eastern America'], ['eu', 'Europe'], ['in', 'India'], ['cn', 'China']] },
+      { k: 'lights.devices', t: 'lines', l: 'Device IDs', h: 'One per line.' },
+    ]],
+    ['Apps you can open by voice', [
+      { k: 'apps', t: 'map', l: 'Apps', h: 'One per line as: spoken name = program or app. Only these can be opened.' },
+    ]],
+    ['Connection', [
+      { k: 'port', t: 'number', l: 'Port', h: 'Must match the phone. 1024 or higher.' },
+      { k: 'bind', t: 'text', l: 'Listen address', h: '0.0.0.0 accepts any network. Use your Tailscale address to refuse everything else.' },
+    ]],
+    ['Updates', [
+      { k: 'check_updates', t: 'check', l: 'Check automatically', h: 'At startup and every six hours.' },
+      { k: 'update_repo', t: 'text', l: 'GitHub repo', h: 'owner/name' },
+      { k: 'update_token', t: 'password', l: 'GitHub token', h: 'Fine-grained token with read access to Contents on that repo. Stored in the config file on this PC.' },
+    ]],
+  ];
+  let settings = null;
+  const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+  function setPath(o, p, v) { const ks = p.split('.'); const last = ks.pop(); ks.reduce((a, k) => (a[k] = a[k] || {}), o)[last] = v; }
+
+  function buildForm() {
+    const f = $('form'); f.innerHTML = '';
+    SECTIONS.forEach(([title, fields]) => {
+      const h = document.createElement('h2'); h.textContent = title; f.appendChild(h);
+      fields.forEach((fd) => {
+        const wrap = document.createElement('div'); wrap.className = 'field';
+        const id = 'f_' + fd.k.replace(/\./g, '_');
+        const label = document.createElement('label'); label.htmlFor = id; label.textContent = fd.l; wrap.appendChild(label);
+        let el; const val = getPath(settings, fd.k);
+        if (fd.t === 'check') { el = document.createElement('input'); el.type = 'checkbox'; el.checked = !!val; }
+        else if (fd.t === 'select') { el = document.createElement('select'); fd.o.forEach(([v, n]) => { const o = document.createElement('option'); o.value = v; o.textContent = n; el.appendChild(o); }); el.value = val; }
+        else if (fd.t === 'lines') { el = document.createElement('textarea'); el.value = (val || []).join('\n'); }
+        else if (fd.t === 'map') { el = document.createElement('textarea'); el.value = Object.entries(val || {}).map(([k, v]) => k + ' = ' + v).join('\n'); }
+        else { el = document.createElement('input'); el.type = fd.t; el.value = val ?? ''; }
+        el.id = id; el.dataset.key = fd.k; el.dataset.type = fd.t; wrap.appendChild(el);
+        if (fd.h) { const p = document.createElement('p'); p.className = 'help'; p.textContent = fd.h; wrap.appendChild(p); }
+        f.appendChild(wrap);
+      });
+    });
+  }
+  function collect() {
+    const out = JSON.parse(JSON.stringify(settings));
+    document.querySelectorAll('#form [data-key]').forEach((el) => {
+      let v;
+      switch (el.dataset.type) {
+        case 'check': v = el.checked; break;
+        case 'number': v = Number(el.value); break;
+        case 'lines': v = el.value.split('\n').map((s) => s.trim()).filter(Boolean); break;
+        case 'map': v = {}; el.value.split('\n').forEach((line) => { const i = line.indexOf('='); if (i > 0) { const k = line.slice(0, i).trim(), x = line.slice(i + 1).trim(); if (k && x) v[k] = x; } }); break;
+        default: v = el.value.trim();
+      }
+      setPath(out, el.dataset.key, v);
+    });
+    return out;
+  }
+  invoke('get_settings').then((s) => { settings = s; buildForm(); });
+  $('save').onclick = async () => {
+    const m = $('savemsg'); m.className = 'msg';
+    try { m.textContent = await invoke('save_settings', { settings: collect() }); $('restart').hidden = false; }
+    catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
+  };
+  $('restart').onclick = () => invoke('restart_app');
+
+  // ---- updates ----
+  function showUpdate(i) {
+    $('updinfo').textContent = i.newer ? `Version ${i.latest} is available (you have ${i.current}).` : `You are up to date (version ${i.current}).`;
+    $('install').hidden = !(i.newer && i.has_installer);
+    $('apk').hidden = !(i.newer && i.has_apk);
+    $('notes').hidden = !(i.newer && i.notes); $('notes').textContent = i.notes;
+    $('bannertext').textContent = `VoiceDeck ${i.latest} is available.`;
+    $('banner').classList.toggle('show', i.newer);
+  }
+  $('check').onclick = async () => {
+    const m = $('updmsg'); m.className = 'msg'; m.textContent = 'Checking…';
+    try { showUpdate(await invoke('check_update')); m.textContent = ''; }
+    catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
+  };
+  $('install').onclick = async () => {
+    const m = $('updmsg'); m.className = 'msg'; m.textContent = 'Downloading the installer. VoiceDeck will close and the installer will open.';
+    try { await invoke('install_update'); }
+    catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
+  };
+  $('apk').onclick = async () => {
+    const m = $('updmsg'); m.className = 'msg'; m.textContent = 'Downloading the phone app…';
+    try { m.textContent = await invoke('download_apk'); }
+    catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
+  };
+  window.__TAURI__.event.listen('update-available', (e) => { showUpdate(e.payload); });
 </script>
 </body>
 </html>
