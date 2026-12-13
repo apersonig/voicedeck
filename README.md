@@ -192,3 +192,14 @@ The speech recogniser can't catch arbitrary words in the same breath as the wake
 ### Custom voice for "kill"
 
 Set `tts_command` in config.json to a program that speaks the text. It receives the words in the `VOICEDECK_TTS` environment variable and on standard input, and must exit when the audio has finished. Example: `"tts_command": "python C:\\tts\\speak.py"`. Leave it empty to use the system voice. If the program fails, the phone shows its error.
+
+#### Using JarvisLuxTTS for "kill"
+
+1. Install it as its README says (`git clone https://github.com/codewithbro95/JarvisLuxTTS`, then `pip install -r requirements.txt`).
+2. Start the voice server and leave it running (the model stays loaded, so speech starts quickly):
+   `python tools\jarvis_tts_server.py C:\path\to\JarvisLuxTTS`
+3. In config.json set:
+   `"tts_command": "curl.exe -sf --max-time 60 --data-binary @- http://127.0.0.1:8770/speak"`
+4. Restart VoiceDeck. "hey jarvis, kill", then a name, should now speak in that voice before `jarvis.mp3`.
+
+If the server isn't running, the command fails and the phone shows the error. It fits next to the vision model, but if the GPU runs out of memory, run it on the CPU.
