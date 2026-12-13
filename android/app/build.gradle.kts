@@ -12,11 +12,26 @@ android {
         applicationId = "app.voicedeck.mobile"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Releases pass the version from the git tag, e.g. -PappVersion=0.2.0 -PappCode=200.
+        versionCode = (project.findProperty("appCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("appVersion") as String?) ?: "0.1.0"
+    }
+
+    // One fixed key for every build, so a new APK installs over the old one instead of being
+    // refused for having a different signature. It is only for this private project.
+    signingConfigs {
+        create("deck") {
+            storeFile = file("../voicedeck.keystore")
+            storePassword = "voicedeck"
+            keyAlias = "voicedeck"
+            keyPassword = "voicedeck"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("deck")
+        }
         release {
             isMinifyEnabled = false
         }
