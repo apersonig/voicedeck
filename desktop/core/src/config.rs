@@ -2,6 +2,16 @@ use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
+/// A phrase you define: say the prompt, get the response.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CustomCommand {
+    /// What you say after the wake phrase.
+    pub prompt: String,
+    /// What happens. Plain text is spoken. A path to an audio file plays it.
+    /// "do: lights off, volume thirty" runs those commands. "agent: open spotify" runs a screen-agent task.
+    pub response: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// TCP port the phone connects to.
@@ -38,6 +48,9 @@ pub struct Config {
     pub piper_exe: String,
     #[serde(default)]
     pub piper_model: String,
+    /// Your own prompt and response pairs.
+    #[serde(default)]
+    pub custom: Vec<CustomCommand>,
     /// Speak answers aloud on the PC (time, date, screen descriptions) with the Piper or system voice.
     #[serde(default = "default_true")]
     pub speak_replies: bool,
@@ -110,6 +123,7 @@ impl Config {
             ollama_url: default_ollama_url(),
             ready_sound: default_ready_sound(),
             lights: Default::default(),
+            custom: vec![],
             speak_replies: true,
             check_updates: true,
             update_repo: default_repo(),
@@ -139,6 +153,24 @@ impl Config {
         }
         if new.num_ctx < 2048 {
             return Err("Context size must be at least 2048.".into());
+        }
+        new.custom.retain(|c| !c.prompt.trim().is_empty() && !c.response.trim().is_empty());
+        let mut seen = Vec::new();
+        for c in &new.custom {
+            let p = crate::commands::normalize(&c.prompt);
+            if p.is_empty() {
+                return Err(format!("\"{}\" has no words in it.", c.prompt));
+            }
+            if crate::commands::is_builtin(&p) || p == "agent" || p == "kill" {
+                return Err(format!("\"{}\" is already a built-in command. Pick another phrase.", c.prompt));
+            }
+            if p.starts_with("kill ") || p.starts_with("agent ") || p.starts_with("open ") {
+                return Err(format!("\"{}\" starts with a word that is reserved (kill, agent, open).", c.prompt));
+            }
+            if seen.contains(&p) {
+                return Err(format!("\"{}\" is listed twice.", c.prompt));
+            }
+            seen.push(p);
         }
         new.apps.retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
         Ok(new)
@@ -230,6 +262,21 @@ mod tests {
         json["port"] = 80.into();
         assert!(Config::from_settings(json, &old).is_err());
         assert!(Config::from_settings(serde_json::json!({"port": "x"}), &old).is_err());
+    }
+
+    #[test]
+    fn custom_prompts_are_validated() {
+        let old = Config::generate();
+        let with = |p: &str, r: &str| {
+            let mut json = serde_json::to_value(&old).unwrap();
+            json["custom"] = serde_json::json!([{"prompt": p, "response": r}]);
+            Config::from_settings(json, &old)
+        };
+        assert_eq!(with("good morning", "Good morning").unwrap().custom.len(), 1);
+        assert!(with("pause", "x").is_err(), "built-in");
+        assert!(with("Kill Bob", "x").is_err(), "reserved start");
+        assert_eq!(with("  ", "x").unwrap().custom.len(), 0, "blank rows are dropped");
+        assert_eq!(with("hello", "").unwrap().custom.len(), 0);
     }
 
     #[test]

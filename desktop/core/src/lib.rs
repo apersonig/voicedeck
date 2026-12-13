@@ -18,5 +18,5 @@ pub mod server;
 
 pub use actions::{Executor, SystemExecutor};
 pub use commands::{parse, phrases, Action};
-pub use config::Config;
+pub use config::{Config, CustomCommand};
 pub use pairing::PairState;

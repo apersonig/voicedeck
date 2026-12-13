@@ -236,3 +236,14 @@ Publishing a release: push a version tag and the release workflow builds the ins
 The tag number becomes the app's version. Every release must be a higher number than the last.
 
 The Android APK is now signed with one fixed key (`android/voicedeck.keystore`, password "voicedeck"), so each new APK installs over the old one. The first install after this change needs the old app uninstalled once, because it was signed with a different key. This key exists only to keep updates installable. If the repo is ever made public, replace it with a private one.
+
+## My commands (prompt and response)
+
+In the PC app, Settings, My commands: add a prompt (what you say after the wake phrase) and a response (what happens).
+
+- Plain text is spoken aloud, e.g. prompt "good morning", response "Good morning, boss".
+- A path to an audio file (mp3, wav, m4a) plays it.
+- `do: lights off, volume thirty` runs those commands one after another.
+- `agent: open spotify and play my liked songs` gives the screen agent a task (model must be loaded).
+
+Prompts can't repeat a built-in command or start with "kill", "agent" or "open". Use ordinary English words, because the phone only recognises words its speech model knows. After saving and restarting the PC app, the phone picks up the new prompts the next time it connects.

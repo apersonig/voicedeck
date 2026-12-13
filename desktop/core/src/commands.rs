@@ -24,6 +24,8 @@ pub enum Action {
     Describe,
     /// Plays jarvis.mp3 from the same folder as model.mp3.
     Jarvis,
+    /// A user-defined prompt; carries its response.
+    Custom(String),
     WhatTime,
     WhatDate,
     /// "kill <anything>": say "killing <anything>", then play jarvis.mp3.
@@ -115,12 +117,18 @@ fn builtin() -> Vec<(&'static str, Action)> {
     ]
 }
 
+/// Is this (already normalised) phrase one of the built-in commands?
+pub fn is_builtin(norm: &str) -> bool {
+    builtin().iter().any(|(p, _)| *p == norm)
+}
+
 /// Every phrase the desktop understands, sent to the phone on connect.
 pub fn phrases(cfg: &Config) -> Vec<String> {
     let mut out: Vec<String> = builtin().into_iter().map(|(p, _)| p.to_string()).collect();
     // The phone switches to free dictation after this word; the task itself is not in the list.
     out.push("agent".to_string());
     out.push("kill".to_string()); // the phone then takes down the name
+    out.extend(cfg.custom.iter().map(|c| normalize(&c.prompt)).filter(|p| !p.is_empty()));
     out.extend(cfg.apps.keys().map(|name| format!("open {}", normalize(name))));
     out
 }
@@ -166,6 +174,9 @@ pub fn parse(text: &str, cfg: &Config) -> Option<Action> {
     let norm = normalize(text);
     if let Some((_, action)) = builtin().into_iter().find(|(p, _)| *p == norm) {
         return Some(action);
+    }
+    if let Some(c) = cfg.custom.iter().find(|c| normalize(&c.prompt) == norm) {
+        return Some(Action::Custom(c.response.clone()));
     }
     if let Some(target) = kill_target(text) {
         return Some(Action::Kill(target));
@@ -227,6 +238,15 @@ mod tests {
         assert_eq!(parse("Approve", &c), Some(Action::Approve));
         assert_eq!(parse("reject", &c), Some(Action::Reject));
         assert!(phrases(&c).contains(&"agent".to_string()));
+    }
+
+    #[test]
+    fn custom_prompts_parse_and_are_listed() {
+        let mut c = cfg();
+        c.custom.push(crate::config::CustomCommand { prompt: "Good morning!".into(), response: "Morning, boss".into() });
+        assert_eq!(parse("good morning", &c), Some(Action::Custom("Morning, boss".into())));
+        assert!(phrases(&c).contains(&"good morning".to_string()));
+        assert_eq!(parse("pause", &c), Some(Action::PlayPause), "built-ins are untouched");
     }
 
     #[test]

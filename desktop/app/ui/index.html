@@ -65,6 +65,9 @@
   input[type=checkbox] { width: 18px; height: 18px; margin-top: 7px; }
   .cmds { columns: 2; column-gap: 32px; padding: 0; margin: 0; list-style: none; }
   .cmds li { padding: 3px 0; break-inside: avoid; font-family: ui-monospace, Consolas, monospace; font-size: 13.5px; }
+  .custom-head, .custom-row { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 10px; align-items: center; margin-bottom: 8px; }
+  .custom-head { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .custom-row input { margin: 0; }
   pre { white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 13px/1.5 system-ui, sans-serif; margin: 8px 0; }
   @media (max-width: 700px) { .field { grid-template-columns: 1fr; } .field .help { grid-column: 1; } .cmds { columns: 1; } }
 </style>
@@ -225,9 +228,35 @@
         f.appendChild(wrap);
       });
     });
+    buildCustom();
+  }
+  function customRow(c) {
+    const row = document.createElement('div'); row.className = 'custom-row';
+    const a = document.createElement('input'); a.type = 'text'; a.value = c.prompt || ''; a.placeholder = 'good morning'; a.setAttribute('aria-label', 'Prompt');
+    const b = document.createElement('input'); b.type = 'text'; b.value = c.response || ''; b.placeholder = 'Good morning, boss'; b.setAttribute('aria-label', 'Response');
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'btn quiet'; x.textContent = 'Remove'; x.onclick = () => row.remove();
+    row.append(a, b, x);
+    return row;
+  }
+  function buildCustom() {
+    const f = $('form');
+    const h = document.createElement('h2'); h.textContent = 'My commands'; f.appendChild(h);
+    const p = document.createElement('p');
+    p.textContent = 'Prompt is what you say after the wake phrase. Response is what happens: plain text is spoken aloud; a path to an audio file (mp3, wav) plays it; "do: lights off, volume thirty" runs those commands; "agent: open spotify" gives the screen agent a task. Use ordinary English words for prompts so the phone can recognise them.';
+    f.appendChild(p);
+    const head = document.createElement('div'); head.className = 'custom-head';
+    head.innerHTML = '<span>Prompt</span><span>Response</span><span></span>'; f.appendChild(head);
+    const box = document.createElement('div'); box.id = 'customrows'; f.appendChild(box);
+    (settings.custom || []).forEach((c) => box.appendChild(customRow(c)));
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'btn quiet'; add.textContent = 'Add command';
+    add.onclick = () => box.appendChild(customRow({})); f.appendChild(add);
   }
   function collect() {
     const out = JSON.parse(JSON.stringify(settings));
+    out.custom = [...document.querySelectorAll('#customrows .custom-row')].map((r) => {
+      const [a, b] = r.querySelectorAll('input');
+      return { prompt: a.value.trim(), response: b.value.trim() };
+    });
     document.querySelectorAll('#form [data-key]').forEach((el) => {
       let v;
       switch (el.dataset.type) {

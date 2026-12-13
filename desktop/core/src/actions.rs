@@ -26,6 +26,8 @@ pub struct SystemExecutor {
     piper: Option<(String, String)>,
     speak_replies: bool,
     agent_settings: AgentSettings,
+    /// For "do:" responses: the same config without custom prompts, so a prompt can't trigger itself.
+    plain: Config,
 }
 
 impl SystemExecutor {
@@ -38,6 +40,7 @@ impl SystemExecutor {
             hub,
             lights: crate::lights::Lights::new(cfg.lights.clone()),
             tts_command: cfg.tts_command.trim().to_string(),
+            plain: Config { custom: vec![], ..cfg.clone() },
             speak_replies: cfg.speak_replies,
             // piper_exe may be left empty when `pip install piper-tts` put "piper" on the PATH.
             piper: (!cfg.piper_model.trim().is_empty()).then(|| {
@@ -52,6 +55,33 @@ impl SystemExecutor {
                 ..defaults
             },
         }
+    }
+
+    /// Runs a user-defined response.
+    fn custom(&self, response: &str) -> Result<String, String> {
+        let r = response.trim();
+        let lower = r.to_lowercase();
+        if let Some(task) = lower.strip_prefix("agent:").map(|_| r[6..].trim()) {
+            return self.start_agent(task);
+        }
+        if lower.starts_with("do:") {
+            let mut done = Vec::new();
+            for part in split_chain(&r[3..]) {
+                let action = crate::commands::parse(&part, &self.plain).ok_or(format!("\"{part}\" is not a command"))?;
+                done.push(self.run(&action)?);
+            }
+            return Ok(done.join("; "));
+        }
+        let path = std::path::Path::new(r.trim_matches('"'));
+        let is_audio = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_lowercase().as_str(), "mp3" | "wav" | "m4a" | "wma"))
+            .unwrap_or(false);
+        if is_audio {
+            return model::play_sound(path).map(|_| "Played the sound".into());
+        }
+        speak(r, &self.tts_command, self.piper.as_ref()).map(|_| r.to_string())
     }
 
     /// Returns the sentence as the result, and speaks it when spoken replies are on.
@@ -125,6 +155,7 @@ impl Executor for SystemExecutor {
                 speak(&format!("killing {target}"), &self.tts_command, self.piper.as_ref())?;
                 model::play_sound(&self.jarvis_sound).map(|_| format!("Killed {target}"))
             }
+            Custom(response) => self.custom(response),
             Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
             AgentStop => self.agent.control(Control::Stop),
             Approve => self.agent.control(Control::Approve),
@@ -234,6 +265,11 @@ fn speak_with(command: &str, text: &str) -> Result<(), String> {
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() { Ok(()) } else { Err(format!("tts_command exited with {status}")) }
+}
+
+/// "lights off, volume thirty; show desktop" -> three commands.
+fn split_chain(text: &str) -> Vec<String> {
+    text.split([',', ';']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 /// One small step: a single volume key press on Windows (2 %), 2 points on macOS.
@@ -375,5 +411,16 @@ fn open_app(target: &str) -> Result<(), String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         Command::new(target).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::split_chain;
+
+    #[test]
+    fn chains_split_on_commas_and_semicolons() {
+        assert_eq!(split_chain(" lights off, volume thirty; show desktop,, "), vec!["lights off", "volume thirty", "show desktop"]);
+        assert!(split_chain("  ").is_empty());
     }
 }
