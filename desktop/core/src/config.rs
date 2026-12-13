@@ -32,6 +32,12 @@ pub struct Config {
     /// Empty = the built-in system voice.
     #[serde(default)]
     pub tts_command: String,
+    /// Piper text-to-speech: full path of piper.exe and of the voice's .onnx file.
+    /// Used for "kill <name>" when both are set (before tts_command and the system voice).
+    #[serde(default)]
+    pub piper_exe: String,
+    #[serde(default)]
+    pub piper_model: String,
     #[serde(default = "default_num_ctx")]
     pub num_ctx: u32,
     #[serde(default = "default_agent_max_steps")]
@@ -89,6 +95,8 @@ impl Config {
             ready_sound: default_ready_sound(),
             lights: Default::default(),
             tts_command: String::new(),
+            piper_exe: String::new(),
+            piper_model: String::new(),
             num_ctx: default_num_ctx(),
             agent_max_steps: default_agent_max_steps(),
             agent_confirm_start: true,

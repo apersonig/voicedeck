@@ -36,6 +36,8 @@ impl SystemExecutor {
             hub,
             lights: crate::lights::Lights::new(cfg.lights.clone()),
             tts_command: cfg.tts_command.trim().to_string(),
+            piper: (!cfg.piper_exe.trim().is_empty() && !cfg.piper_model.trim().is_empty())
+                .then(|| (cfg.piper_exe.trim().to_string(), cfg.piper_model.trim().to_string())),
             jarvis_sound: std::path::Path::new(&cfg.ready_sound).with_file_name("jarvis.mp3"),
             agent_settings: AgentSettings {
                 max_steps: cfg.agent_max_steps,
@@ -94,7 +96,7 @@ impl Executor for SystemExecutor {
             }
             LightsWhite(n) => self.lights.run(LightCmd::White(*n)),
             Kill(target) => {
-                speak(&format!("killing {target}"), &self.tts_command)?;
+                speak(&format!("killing {target}"), &self.tts_command, self.piper.as_ref())?;
                 model::play_sound(&self.jarvis_sound).map(|_| format!("Killed {target}"))
             }
             Jarvis => model::play_sound(&self.jarvis_sound).map(|_| "Played jarvis.mp3".into()),
@@ -127,13 +129,16 @@ fn keys(k: Key, times: usize) -> Result<(), String> {
 
 /// Speaks text through the PC speakers and waits until it has finished.
 /// The text is passed in an environment variable so it can never be read as a command.
-fn speak(text: &str, custom: &str) -> Result<(), String> {
+fn speak(text: &str, custom: &str, piper: Option<&(String, String)>) -> Result<(), String> {
     let clean: String = text
         .chars()
         .filter(|c| c.is_alphanumeric() || c.is_whitespace() || "'-.,".contains(*c))
         .take(80)
         .collect();
     let mut cmd;
+    if let Some((exe, model)) = piper {
+        return speak_piper(exe, model, &clean);
+    }
     if !custom.is_empty() {
         return speak_with(custom, &clean);
     }
@@ -152,6 +157,35 @@ fn speak(text: &str, custom: &str) -> Result<(), String> {
     }
     cmd.env("VOICEDECK_TTS", &clean);
     run(&mut cmd)
+}
+
+/// Piper: turns the text into a wav file, then plays it and waits.
+fn speak_piper(exe: &str, model: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let out = std::env::temp_dir().join(format!("voicedeck-say-{}.wav", std::process::id()));
+    let mut cmd = Command::new(exe);
+    cmd.args(["--model", model, "--output_file"]).arg(&out);
+    // Piper looks for its espeak data next to itself.
+    if let Some(dir) = std::path::Path::new(exe).parent().filter(|d| !d.as_os_str().is_empty()) {
+        cmd.current_dir(dir);
+    }
+    quiet(&mut cmd);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not start piper ({exe}): {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{text}\n").as_bytes());
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&out);
+        let msg = String::from_utf8_lossy(&output.stderr);
+        let last = msg.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no details");
+        return Err(format!("piper failed: {last}"));
+    }
+    let wav = std::fs::read(&out).map_err(|e| format!("piper made no audio: {e}"));
+    let _ = std::fs::remove_file(&out);
+    crate::pairing::play_wav(&wav?)
 }
 
 /// Runs the user's own speech program. The text never becomes part of the command line.
