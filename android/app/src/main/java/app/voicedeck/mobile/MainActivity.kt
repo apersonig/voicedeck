@@ -231,7 +231,7 @@ private fun Screen() {
             }
         }) { Text("Pair by sound") }
         Text(
-            ui.pairStatus.ifEmpty { "Tap this, then press \"Pair a phone by sound\" in the PC app and hold the phone near its speakers." },
+            ui.pairStatus.ifEmpty { "Tap this, then press \"Pair a phone by sound\" in the PC app and hold the phone near its speakers. The sound is a 56k-style modem call and carries the token. Do not record it." },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),

@@ -21,8 +21,8 @@ private const val RATE = 16000
 
 /** Collects microphone audio and keeps trying to find the PC's pairing sound in the last few seconds. */
 class PairListener(private val onFound: (PairInfo) -> Unit) {
-    // 15 s: the longest possible sound (60-byte host name) is about 14.5 s, and it plays once.
-    private val keep = RATE * 15
+    // 25 s: the longest possible call (60-byte host name) is about 17 s, and it plays once.
+    private val keep = RATE * 25
     private val ring = FloatArray(keep)
     private var filled = 0
     private var sinceTry = 0
@@ -64,9 +64,9 @@ class PairListener(private val onFound: (PairInfo) -> Unit) {
 }
 
 /**
- * Pairing flow: listen for the sound, then trade its one-time code for the real token over the network.
- * If the listening service is running it already owns the microphone, so its audio is reused;
- * otherwise a short-lived recorder is opened here.
+ * Pairing flow: listen for the sound, save the token it carries, then redeem its one-time code
+ * so the PC can stop the sound and confirm. If the listening service is running it already owns
+ * the microphone, so its audio is reused; otherwise a short-lived recorder is opened here.
  */
 object PairBridge {
     @Volatile private var listener: PairListener? = null
@@ -88,7 +88,7 @@ object PairBridge {
         main.postDelayed({
             if (gen == generation && listener != null) {
                 stop()
-                Bus.update { it.copy(pairStatus = "No pairing sound heard. Turn the PC volume up and try again.") }
+                Bus.update { it.copy(pairStatus = "No pairing sound heard. Update both apps (the tones changed), turn the PC volume up and try again.") }
             }
         }, 90_000)
     }
@@ -129,6 +129,10 @@ object PairBridge {
     private fun found(ctx: Context, info: PairInfo) {
         stop()
         Bus.update { it.copy(pairStatus = "Heard ${info.host}. Pairing...") }
+        // The sound carries the token, so save it before the network step. A lost reply
+        // then does not lose the pairing.
+        Prefs(ctx).addPeer(info.host, info.token, info.port)
+        if (Bus.state.value.running) ListenService.reload(ctx)
         redeem(ctx, info)
     }
 
@@ -138,8 +142,15 @@ object PairBridge {
             Bus.update { it.copy(pairStatus = status) }
             client.dispatcher.executorService.shutdown()
         }
+        // PairInfo.parse rejects bad hosts, but keep a bad URL from crashing the app anyway.
+        val request = try {
+            Request.Builder().url("ws://${info.host}:${info.port}").build()
+        } catch (e: Exception) {
+            finish("Paired with ${info.host} from the sound, but its address is not valid: ${e.message}")
+            return
+        }
         client.newWebSocket(
-            Request.Builder().url("ws://${info.host}:${info.port}").build(),
+            request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(
@@ -151,20 +162,22 @@ object PairBridge {
                     val v = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (v.optString("type")) {
                         "paired" -> {
-                            Prefs(ctx).addPeer(info.host, v.getString("token"), info.port)
+                            // The reply repeats the token, but it is authoritative if the PC
+                            // changed it after the sound was made.
+                            Prefs(ctx).addPeer(info.host, v.optString("token", info.token), info.port)
                             webSocket.close(1000, null)
                             if (Bus.state.value.running) ListenService.reload(ctx)
                             finish("Paired with ${info.host} (${v.optString("os")})")
                         }
                         "error" -> {
                             webSocket.close(1000, null)
-                            finish("The PC refused: ${v.optString("message")}. Press the PC button again.")
+                            finish("Paired with ${info.host} from the sound, but the PC did not confirm: ${v.optString("message")}.")
                         }
                     }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    finish("Heard the PC but could not reach ${info.host}:${info.port}. Is Tailscale on for both devices?")
+                    finish("Paired with ${info.host} from the sound, but could not reach ${info.host}:${info.port}. Is Tailscale on for both devices?")
                 }
             },
         )

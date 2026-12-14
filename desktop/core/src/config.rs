@@ -156,6 +156,12 @@ impl Config {
                 old.token.clone()
             };
         }
+        if new.token.len() > crate::pairing::MAX_TOKEN {
+            return Err(format!(
+                "Token must be {} characters or fewer.",
+                crate::pairing::MAX_TOKEN
+            ));
+        }
         if new.port < 1024 {
             return Err("Port must be 1024 or higher.".into());
         }
@@ -316,6 +322,13 @@ mod tests {
         json["agent_max_steps"] = 20.into();
         let new = Config::from_settings(json.clone(), &old).unwrap();
         assert_eq!((new.token.as_str(), new.agent_max_steps), (old.token.as_str(), 20));
+
+        let mut long_token = serde_json::to_value(&old).unwrap();
+        long_token["token"] = "x".repeat(crate::pairing::MAX_TOKEN + 1).into();
+        assert!(
+            Config::from_settings(long_token, &old).is_err(),
+            "a token that cannot fit the sound is refused"
+        );
 
         json["port"] = 80.into();
         assert!(Config::from_settings(json, &old).is_err());

@@ -1,32 +1,40 @@
-//! Tiny acoustic modem: DTMF, two tones at once, 4 bits per symbol, like a phone keypad.
+//! Tiny acoustic modem: 16 tones, 4 bits per symbol, like a fast modem training burst.
 //!
 //! Frame = header (12 symbols) + length byte + payload + CRC-16, all as symbols.
-//! A symbol is one keypad digit: a low row tone and a high column tone together (55 ms),
-//! then a 25 ms gap. The decoder scans the recording at 1/8-symbol steps for the header,
-//! so it does not need to know when the sound started. The Kotlin decoder in the
-//! Android app (`Modem.kt`) must stay identical to this file.
+//! A symbol is one tone (40 ms), then a 20 ms gap. The decoder scans the recording at
+//! 1/8-symbol steps for the header, so it does not need to know when the sound started.
+//! The Kotlin decoder in the Android app (`Modem.kt`) must stay identical to this file.
 
 use std::f32::consts::PI;
 
-const ROWS: [f32; 4] = [697.0, 770.0, 852.0, 941.0];
-const COLS: [f32; 4] = [1209.0, 1336.0, 1477.0, 1633.0];
-const TONE_MS: u32 = 55;
-const GAP_MS: u32 = 25;
+/// 16 tones from 700 to 3550 Hz, 190 Hz apart. All are below the 8 kHz limit of a
+/// 16 kHz phone recording, and none is a strong harmonic of another.
+const TONES: [f32; 16] = [
+    700.0, 890.0, 1080.0, 1270.0, 1460.0, 1650.0, 1840.0, 2030.0, 2220.0, 2410.0, 2600.0, 2790.0,
+    2980.0, 3170.0, 3360.0, 3550.0,
+];
+const TONE_MS: u32 = 40;
+const GAP_MS: u32 = 20;
 const SYMBOL_MS: u32 = TONE_MS + GAP_MS;
-const HEADER: [u8; 12] = [0, 3, 0, 3, 0, 3, 0, 3, 1, 2, 2, 1];
+/// The ends of the tone range alternate, so a dial tone or speech never looks like a frame.
+const HEADER: [u8; 12] = [0, 15, 0, 15, 0, 15, 0, 15, 1, 14, 14, 1];
 
 pub fn crc16(data: &[u8]) -> u16 {
     let mut crc: u16 = 0xFFFF;
     for &b in data {
         crc ^= (b as u16) << 8;
         for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
         }
     }
     crc
 }
 
-/// One byte is two keypad digits: high nibble first.
+/// One byte is two symbols: high nibble first.
 fn push_byte(syms: &mut Vec<u8>, b: u8) {
     syms.push(b >> 4);
     syms.push(b & 0xF);
@@ -47,16 +55,15 @@ pub fn frame_symbols(payload: &[u8]) -> Vec<u8> {
     s
 }
 
-/// Mono samples in -1..1, with 0.3 s of silence before and after.
+/// Mono samples in -1..1, with 0.2 s of silence before and after.
 pub fn encode(payload: &[u8], rate: u32) -> Vec<f32> {
     let tone_n = (rate * TONE_MS / 1000) as usize;
     let gap_n = (rate * GAP_MS / 1000) as usize;
     let fade = (rate as f32 * 0.004) as usize;
-    let pad = (rate as f32 * 0.3) as usize;
+    let pad = (rate as f32 * 0.2) as usize;
     let mut out = vec![0.0f32; pad];
     for sym in frame_symbols(payload) {
-        let row = ROWS[(sym >> 2) as usize];
-        let col = COLS[(sym & 3) as usize];
+        let hz = TONES[sym as usize];
         for i in 0..tone_n {
             let t = i as f32 / rate as f32;
             let env = if i < fade {
@@ -66,9 +73,7 @@ pub fn encode(payload: &[u8], rate: u32) -> Vec<f32> {
             } else {
                 1.0
             };
-            // Each tone at 0.3 so the pair together peaks at 0.6, the same level as before.
-            let wave = (2.0 * PI * row * t).sin() + (2.0 * PI * col * t).sin();
-            out.push(0.3 * env * wave);
+            out.push(0.35 * env * (2.0 * PI * hz * t).sin());
         }
         out.extend(std::iter::repeat_n(0.0, gap_n));
     }
@@ -88,8 +93,7 @@ fn goertzel(x: &[f32], freq: f32, rate: f32) -> f32 {
     s1 * s1 + s2 * s2 - c * s1 * s2
 }
 
-/// Which keypad digit sounds at `start`: strongest row tone and strongest column tone,
-/// measured on the middle 80% of the tone, before the gap.
+/// Which tone sounds at `start`, measured on the middle 80% of the tone, before the gap.
 fn classify(x: &[f32], start: usize, rate: u32) -> Option<u8> {
     let tone = (rate * TONE_MS / 1000) as usize;
     let a = start + tone / 10;
@@ -98,23 +102,15 @@ fn classify(x: &[f32], start: usize, rate: u32) -> Option<u8> {
         return None;
     }
     let w = &x[a..b];
-    let (mut row, mut row_e) = (0usize, -1.0f32);
-    for (i, f) in ROWS.iter().enumerate() {
+    let (mut best, mut best_e) = (0u8, -1.0f32);
+    for (i, f) in TONES.iter().enumerate() {
         let e = goertzel(w, *f, rate as f32);
-        if e > row_e {
-            row_e = e;
-            row = i;
+        if e > best_e {
+            best_e = e;
+            best = i as u8;
         }
     }
-    let (mut col, mut col_e) = (0usize, -1.0f32);
-    for (i, f) in COLS.iter().enumerate() {
-        let e = goertzel(w, *f, rate as f32);
-        if e > col_e {
-            col_e = e;
-            col = i;
-        }
-    }
-    Some((row as u8) << 2 | col as u8)
+    Some(best)
 }
 
 fn read_byte(x: &[f32], start: usize, n: usize, rate: u32, first_symbol: usize) -> Option<u8> {
@@ -200,13 +196,13 @@ mod tests {
     }
 
     #[test]
-    fn one_byte_is_two_keypad_digits() {
+    fn one_byte_is_two_nibbles() {
         let s = frame_symbols(&[0x12]);
         let body = HEADER.len() + 2; // skip the header and the length byte
         assert_eq!(&s[body..body + 2], &[1, 2]);
-        // header + length + one byte + CRC = 12 + 2 + 2 + 4 symbols, 80 ms each
+        // header + length + one byte + CRC = 12 + 2 + 2 + 4 symbols, 60 ms each
         assert_eq!(s.len(), 20);
-        assert_eq!(s.len() as u32 * SYMBOL_MS, 1600);
+        assert_eq!(s.len() as u32 * SYMBOL_MS, 1200);
     }
 
     #[test]
@@ -238,7 +234,7 @@ mod tests {
         let mut s = encode(PAYLOAD, 44100);
         // wipe out five whole symbols inside the payload, so no shifted window can recover them
         let n = (44100 * SYMBOL_MS / 1000) as usize;
-        let pad = (44100.0 * 0.3) as usize;
+        let pad = (44100.0 * 0.2) as usize;
         let (from, to) = (pad + 16 * n, pad + 21 * n);
         for v in &mut s[from..to] {
             *v = 0.0;

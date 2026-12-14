@@ -1,20 +1,25 @@
-//! Pairing by sound. The PC plays a short burst of tones that carries its address,
-//! port and a one-time code. The phone decodes it, then asks the PC over the network
-//! to exchange that code for the real token. The token itself never goes through the air.
+//! Pairing by sound. The PC plays a short 56k-style modem call that carries its address,
+//! port, a one-time code and the token. The phone decodes it and saves the token, then
+//! redeems the code over the network so the PC can stop the sound and confirm.
+//!
+//! The token is in the sound, so a recording of the sound is as sensitive as the token.
+//! The PC only plays it when the user asks.
 
 use crate::{config::Config, modem};
 use rand::Rng;
 use std::{
+    path::Path,
     process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const CODE_TTL: Duration = Duration::from_secs(120);
+pub const MAX_TOKEN: usize = 64;
 const SAMPLE_RATE: u32 = 44100;
 
 struct Pending {
@@ -47,7 +52,8 @@ impl PairState {
 
     /// Creates a fresh single-use code, replacing any earlier one.
     pub fn begin(&self, ttl: Duration) -> [u8; 5] {
-        self.paired.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.paired
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         let code: [u8; 5] = rand::thread_rng().gen();
         *self.inner.lock().unwrap() = Some(Pending {
             code,
@@ -74,7 +80,11 @@ impl PairState {
                     Outcome::Accept
                 } else {
                     p.failures += 1;
-                    if p.failures >= 3 { Outcome::Cancel } else { Outcome::Wrong }
+                    if p.failures >= 3 {
+                        Outcome::Cancel
+                    } else {
+                        Outcome::Wrong
+                    }
                 }
             }
         };
@@ -93,11 +103,16 @@ impl PairState {
     }
 }
 
-/// version, port (2), code (5), then host: 4 + IPv4 octets, or 0 + length + name.
-pub fn build_payload(port: u16, code: &[u8; 5], host: &str) -> Vec<u8> {
+/// version, port (2), code (5), token length, token (up to 64 bytes), then host:
+/// 4 + IPv4 octets, or 0 + length + name.
+pub fn build_payload(port: u16, code: &[u8; 5], token: &str, host: &str) -> Vec<u8> {
     let mut p = vec![VERSION];
     p.extend(port.to_be_bytes());
     p.extend(code);
+    let t = token.as_bytes();
+    let t = &t[..t.len().min(MAX_TOKEN)];
+    p.push(t.len() as u8);
+    p.extend(t);
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
         p.push(4);
         p.extend(ip.octets());
@@ -132,8 +147,126 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     w
 }
 
-/// Decoration only: everything below stays under 560 Hz, well below the 697 Hz lowest
-/// keypad tone, so the phone's decoder never mistakes it for data.
+fn silence(secs: f32, out: &mut Vec<f32>) {
+    out.extend(std::iter::repeat_n(
+        0.0,
+        (SAMPLE_RATE as f32 * secs) as usize,
+    ));
+}
+
+/// Fade in at the start and out at the end, so the joins do not click.
+fn envelope(i: usize, n: usize, fade: usize) -> f32 {
+    if i < fade {
+        0.5 - 0.5 * (std::f32::consts::PI * i as f32 / fade as f32).cos()
+    } else if i >= n.saturating_sub(fade) {
+        0.5 - 0.5 * (std::f32::consts::PI * (n - 1 - i) as f32 / fade as f32).cos()
+    } else {
+        1.0
+    }
+}
+
+/// One tone with a short fade in and out, so the joins do not click.
+fn tone(hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
+    let n = (SAMPLE_RATE as f32 * secs) as usize;
+    let fade = ((SAMPLE_RATE as f32 * 0.005) as usize).max(1);
+    for i in 0..n {
+        let env = envelope(i, n, fade);
+        let phase = 2.0 * std::f32::consts::PI * hz * i as f32 / SAMPLE_RATE as f32;
+        out.push(level * env * phase.sin());
+    }
+}
+
+fn dual(f1: f32, f2: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
+    let n = (SAMPLE_RATE as f32 * secs) as usize;
+    let fade = ((SAMPLE_RATE as f32 * 0.005) as usize).max(1);
+    for i in 0..n {
+        let env = envelope(i, n, fade);
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let wave = (2.0 * std::f32::consts::PI * f1 * t).sin()
+            + (2.0 * std::f32::consts::PI * f2 * t).sin();
+        out.push(level * env * wave);
+    }
+}
+
+/// The usual dial tone before the number.
+fn dial_tone(out: &mut Vec<f32>) {
+    dual(350.0, 440.0, 0.6, 0.18, out);
+    silence(0.08, out);
+}
+
+/// One touch-tone digit, 70 ms on and 50 ms off.
+fn dial_digit(row: f32, col: f32, out: &mut Vec<f32>) {
+    dual(row, col, 0.07, 0.18, out);
+    silence(0.05, out);
+}
+
+/// Dial 555-0142, the way a modem would dial a number.
+fn dial_number(out: &mut Vec<f32>) {
+    const DIGITS: [(f32, f32); 7] = [
+        (770.0, 1336.0), // 5
+        (770.0, 1336.0), // 5
+        (770.0, 1336.0), // 5
+        (941.0, 1336.0), // 0
+        (697.0, 1209.0), // 1
+        (770.0, 1209.0), // 4
+        (697.0, 1336.0), // 2
+    ];
+    for (row, col) in DIGITS {
+        dial_digit(row, col, out);
+    }
+}
+
+/// The answering modem's 2100 Hz tone, with the phase reversal that real answer tones use.
+fn answer_tone(out: &mut Vec<f32>) {
+    let n = (SAMPLE_RATE as f32 * 0.9) as usize;
+    let half = n / 2;
+    let fade = ((SAMPLE_RATE as f32 * 0.006) as usize).max(1);
+    for i in 0..n {
+        let env = envelope(i, n, fade);
+        let phase = 2.0 * std::f32::consts::PI * 2100.0 * i as f32 / SAMPLE_RATE as f32
+            + if i >= half { std::f32::consts::PI } else { 0.0 };
+        out.push(0.22 * env * phase.sin());
+    }
+    silence(0.05, out);
+}
+
+/// A short line-probe and training sequence before the data.
+fn training(out: &mut Vec<f32>) {
+    for (hz, ms) in [
+        (1800.0, 180.0),
+        (2400.0, 120.0),
+        (1800.0, 120.0),
+        (3000.0, 100.0),
+        (1200.0, 100.0),
+        (2400.0, 120.0),
+    ] {
+        tone(hz, ms / 1000.0, 0.22, out);
+        silence(0.01, out);
+    }
+    silence(0.05, out);
+}
+
+/// The whole call before the data: dial tone, number, answer tone and training.
+fn dial_up() -> Vec<f32> {
+    let mut v = Vec::new();
+    silence(0.05, &mut v);
+    dial_tone(&mut v);
+    dial_number(&mut v);
+    silence(0.05, &mut v);
+    answer_tone(&mut v);
+    training(&mut v);
+    v
+}
+
+/// The carrier drop and pause after the data.
+fn hangup() -> Vec<f32> {
+    let mut v = Vec::new();
+    tone(1800.0, 0.12, 0.2, &mut v);
+    silence(0.18, &mut v);
+    v
+}
+
+/// Two quick high blips, like a console confirming.
 fn sweep(from_hz: f32, to_hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
     let n = (SAMPLE_RATE as f32 * secs) as usize;
     let mut phase = 0.0f32;
@@ -141,41 +274,32 @@ fn sweep(from_hz: f32, to_hz: f32, secs: f32, level: f32, out: &mut Vec<f32>) {
         let k = i as f32 / n as f32;
         let hz = from_hz * (to_hz / from_hz).powf(k); // exponential glide
         phase += 2.0 * std::f32::consts::PI * hz / SAMPLE_RATE as f32;
-        let env = (std::f32::consts::PI * k).sin().powf(0.6); // swell in and out
-        // a faint octave above gives the glide a metallic edge
+        // Swell in and out. A faint octave above gives the glide a metallic edge.
+        let env = (std::f32::consts::PI * k).sin().powf(0.6);
         out.push(level * env * (phase.sin() + 0.35 * (2.0 * phase).sin()) / 1.35);
     }
 }
 
-/// Rising "systems online" glide, kept under the lowest keypad tone.
-fn power_up() -> Vec<f32> {
-    let mut v = Vec::new();
-    sweep(90.0, 520.0, 0.55, 0.30, &mut v);
-    v.extend(std::iter::repeat_n(0.0, (SAMPLE_RATE as f32 * 0.08) as usize));
-    v
-}
-
-/// Two quick high blips, like a console confirming.
 fn confirm_chime() -> Vec<f32> {
     let mut v = vec![0.0f32; (SAMPLE_RATE as f32 * 0.1) as usize];
     for (hz, secs) in [(4200.0, 0.07), (5600.0, 0.12)] {
         sweep(hz, hz * 1.04, secs, 0.28, &mut v);
-        v.extend(std::iter::repeat_n(0.0, (SAMPLE_RATE as f32 * 0.04) as usize));
+        v.extend(std::iter::repeat_n(
+            0.0,
+            (SAMPLE_RATE as f32 * 0.04) as usize,
+        ));
     }
     v
 }
 
-/// Starts a new pairing window and returns the WAV to play: one burst, played once.
+/// Starts a new pairing window and returns the WAV to play: one 56k-style call, played once.
 pub fn pairing_wav(cfg: &Config, state: &PairState, host: &str) -> Vec<u8> {
     let code = state.begin(CODE_TTL);
-    let burst = modem::encode(&build_payload(cfg.port, &code, host), SAMPLE_RATE);
-    let mut all = power_up();
+    let payload = build_payload(cfg.port, &code, &cfg.token, host);
+    let burst = modem::encode(&payload, SAMPLE_RATE);
+    let mut all = dial_up();
     all.extend_from_slice(&burst);
-    all.extend_from_slice(&confirm_chime());
-    all.extend(std::iter::repeat_n(
-        0.0,
-        (SAMPLE_RATE as f32 * 0.3) as usize,
-    ));
+    all.extend_from_slice(&hangup());
     wav_bytes(&all, SAMPLE_RATE)
 }
 
@@ -189,16 +313,41 @@ pub fn confirmation_wav() -> Vec<u8> {
     wav_bytes(&confirm_chime(), SAMPLE_RATE)
 }
 
+/// Makes a directory only this user can enter. The WAV inside carries the token.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(dir)
+}
+
+#[cfg(not(unix))]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)
+}
+
 /// Like `play_wav`, but cuts the sound off as soon as `stop()` returns true.
 pub fn play_wav_until(wav: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String> {
-    // A number keeps a new pairing sound from overwriting one that is still playing.
+    // A number and a timestamp keep a new pairing sound from overwriting one that is
+    // still playing, or reusing a directory left by an earlier run.
     static SOUNDS: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "voicedeck-pair-{}-{}.wav",
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "voicedeck-pair-{}-{}-{}",
         std::process::id(),
+        stamp,
         SOUNDS.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&path, wav).map_err(|e| e.to_string())?;
+    private_dir(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("pair.wav");
+    if let Err(e) = std::fs::write(&path, wav) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e.to_string());
+    }
     let p = path.display().to_string();
 
     let mut cmd;
@@ -207,7 +356,10 @@ pub fn play_wav_until(wav: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String>
         cmd.args([
             "-NoProfile",
             "-Command",
-            &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", p.replace('\'', "''")),
+            &format!(
+                "(New-Object Media.SoundPlayer '{}').PlaySync()",
+                p.replace('\'', "''")
+            ),
         ]);
     } else if cfg!(target_os = "macos") {
         cmd = Command::new("afplay");
@@ -217,18 +369,21 @@ pub fn play_wav_until(wav: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String>
         cmd.arg(&p);
     }
     crate::actions::quiet(&mut cmd);
-    let result = cmd.spawn().map_err(|e| e.to_string()).and_then(|mut child| loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if stop() => {
-                let _ = child.kill();
-                break child.wait().map_err(|e| e.to_string());
+    let result = cmd
+        .spawn()
+        .map_err(|e| e.to_string())
+        .and_then(|mut child| loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if stop() => {
+                    let _ = child.kill();
+                    break child.wait().map_err(|e| e.to_string());
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+                Err(e) => break Err(e.to_string()),
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
-            Err(e) => break Err(e.to_string()),
-        }
-    });
-    let _ = std::fs::remove_file(&path);
+        });
+    let _ = std::fs::remove_dir_all(&dir);
     match result {
         Ok(s) if s.success() || stop() => Ok(()),
         Ok(s) => Err(format!("player exited with {s}")),
@@ -275,18 +430,20 @@ mod tests {
     fn payload_layouts() {
         let code = [1, 2, 3, 4, 5];
         assert_eq!(
-            build_payload(8765, &code, "100.64.1.2"),
-            vec![1, 0x22, 0x3D, 1, 2, 3, 4, 5, 4, 100, 64, 1, 2]
+            build_payload(8765, &code, "abc", "100.64.1.2"),
+            vec![2, 0x22, 0x3D, 1, 2, 3, 4, 5, 3, b'a', b'b', b'c', 4, 100, 64, 1, 2]
         );
-        let named = build_payload(8765, &code, "desk-win");
-        assert_eq!(&named[8..10], &[0, 8]);
-        assert_eq!(&named[10..], b"desk-win");
+        let named = build_payload(8765, &code, "abc", "desk-win");
+        assert_eq!(&named[12..14], &[0, 8], "named host starts after the token");
+        assert_eq!(&named[14..], b"desk-win");
+        let long = build_payload(8765, &code, &"x".repeat(100), "desk-win");
+        assert_eq!(long[8], MAX_TOKEN as u8, "the token is capped");
     }
 
     #[test]
     fn full_chain_payload_through_sound() {
         let code = [9, 8, 7, 6, 5];
-        let p = build_payload(8765, &code, "100.101.102.103");
+        let p = build_payload(8765, &code, "tok3n", "100.101.102.103");
         let samples = crate::modem::encode(&p, 44100);
         assert_eq!(crate::modem::decode(&samples, 44100), Some(p));
     }
@@ -314,14 +471,17 @@ mod tests {
                 x[a] * (1.0 - f) + x[a + 1] * f + noise
             })
             .collect();
-        let got = crate::modem::decode(&phone, 16000).expect("the data must survive the decoration");
+        let got = crate::modem::decode(&phone, 16000).expect("the data must survive the call");
+        assert_eq!(got[0], VERSION);
         assert_eq!(&got[1..3], &cfg.port.to_be_bytes());
-        // One burst, played once. A 13-byte payload is 44 symbols of 80 ms, so the whole
-        // sound is about 5.4 s; three repeats would be about 15 s.
+        let token_len = got[8] as usize;
+        assert_eq!(&got[9..9 + token_len], cfg.token.as_bytes());
+        // One call, played once: the dial-up part is about 3.4 s and a 46-byte payload
+        // is 110 symbols of 60 ms, so the whole sound is about 10.7 s.
         let secs = (wav.len() - 44) as f32 / 2.0 / SAMPLE_RATE as f32;
         assert!(
-            (4.5..6.0).contains(&secs),
-            "the pairing sound is {secs} s, expected about 5.4"
+            (9.5..12.0).contains(&secs),
+            "the pairing sound is {secs} s, expected about 10.7"
         );
     }
 }

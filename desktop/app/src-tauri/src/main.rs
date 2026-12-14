@@ -80,6 +80,12 @@ fn pair_phone(
     pair: tauri::State<'_, Arc<PairState>>,
     pairing_slot: tauri::State<'_, Pairing>,
 ) -> Result<String, String> {
+    if cfg.token.len() > pairing::MAX_TOKEN {
+        return Err(format!(
+            "The token is too long for the pairing sound. Shorten it in Settings to {} characters or fewer.",
+            pairing::MAX_TOKEN
+        ));
+    }
     let done = pairing_slot
         .begin()
         .ok_or("The pairing sound is already playing. Wait for it to finish, then try again.")?;
@@ -93,6 +99,16 @@ fn pair_phone(
         // The phone redeems its one-time code over the network as soon as it has decoded the sound.
         // That is the signal to stop playing and confirm.
         let played = pairing::play_wav_until(&wav, &|| state.is_paired());
+        // The phone can finish decoding just after the last tone. Keep the slot and wait
+        // up to 10 seconds for its code, so the window and the chime still confirm.
+        if !state.is_paired() && played.is_ok() {
+            for _ in 0..100 {
+                if state.is_paired() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         if state.is_paired() {
             let _ = app.emit("paired", ());
             let _ = pairing::play_wav(&pairing::confirmation_wav());
@@ -102,7 +118,7 @@ fn pair_phone(
         }
     });
     Ok(format!(
-        "Playing the pairing sound for {host}. Hold the phone near the speakers. The code works once, for 2 minutes."
+        "Playing the 56k pairing call for {host}. Hold the phone near the speakers. It carries the token, so do not record it. The phone app must be the same version."
     ))
 }
 

@@ -2,6 +2,7 @@ package app.voicedeck.mobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -16,7 +17,7 @@ class ModemTest {
         // Our own writer: 44-byte header, mono, 16-bit, 44100 Hz.
         val pcm = wav.copyOfRange(44, wav.size)
         val seconds = pcm.size / 2f / 44100f
-        assertEquals("one burst, played once", 5.42f, seconds, 0.1f)
+        assertEquals("one 56k-style call, played once", 10.66f, seconds, 0.6f)
 
         val x = FloatArray(pcm.size / 2) { i ->
             val lo = pcm[2 * i].toInt() and 0xFF
@@ -37,5 +38,33 @@ class ModemTest {
         assertEquals("100.101.102.103", info?.host)
         assertEquals(8765, info?.port)
         assertEquals(10, info?.code?.length)
+        assertEquals("0123456789abcdef0123456789abcdef", info?.token)
+    }
+
+    @Test
+    fun namedHostAndTokenParse() {
+        val token = "tok"
+        val host = "desk-win"
+        val p = byteArrayOf(2, 0x22, 0x3D, 1, 2, 3, 4, 5, token.length.toByte()) +
+            token.toByteArray() + byteArrayOf(0, host.length.toByte()) + host.toByteArray()
+        val info = PairInfo.parse(p)
+        assertEquals(host, info?.host)
+        assertEquals(token, info?.token)
+        assertEquals(8765, info?.port)
+    }
+
+    @Test
+    fun shortFrameWithALongTokenIsRejectedWithoutThrowing() {
+        // 9 bytes of header plus a token length of 64, but no token bytes.
+        val p = byteArrayOf(2, 0x22, 0x3D, 1, 2, 3, 4, 5, 64, 0, 0, 0, 0)
+        assertNull(PairInfo.parse(p))
+    }
+
+    @Test
+    fun emptyHostIsRejected() {
+        val token = "tok"
+        val p = byteArrayOf(2, 0x22, 0x3D, 1, 2, 3, 4, 5, token.length.toByte()) +
+            token.toByteArray() + byteArrayOf(0, 0, 0)
+        assertNull(PairInfo.parse(p))
     }
 }

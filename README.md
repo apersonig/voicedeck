@@ -48,13 +48,15 @@ Install Tailscale on the phone and on both the Windows and macOS installs. Each 
 
 1. On the phone, open VoiceDeck and tap **Pair by sound**.
 2. On the PC, open the VoiceDeck window (tray icon, "Pair a phone / info") and press **Pair a phone by sound**. Keep the PC volume up and the phone near the speakers.
-3. The PC plays one burst of about 5 seconds of phone-keypad tones (DTMF). It plays once. The phone decodes it, connects, and saves the PC's address, port and token.
+3. The PC plays one 56k-style modem call of about 11 seconds: dial tone, a dialled number, answer tone, training tones, then the data. It plays once. The phone decodes it and saves the PC's address, port and token.
 
 Do this once on Windows and once on macOS. The phone keeps a separate token and port per PC, and the hosts list fills itself in. That matters if one system uses a port other than 8765.
 
-The sound carries the PC's address, port and a **one-time code**, not the token. The code works once, expires after 2 minutes, and is cancelled after 3 wrong guesses. The phone then trades it for the real token over the network. Someone who records the sound can only use it if they beat your phone to it within those 2 minutes.
+The sound carries the PC's address, port, a **one-time code** and the **token**. The phone saves the token at once, then redeems the code over the network so the PC can stop the sound and show "Phone paired." The code works once, expires after 2 minutes, and is cancelled after 3 wrong guesses. Because the token is in the sound, a recording of the call is as sensitive as the token. Pair only where you trust the people and devices that can hear it. The PC deletes its temporary WAV when the sound ends.
 
-If it does not work: raise the PC volume, move the phone closer, and check that Tailscale is on for both. You can listen to the sound with `cargo run --example pair_wav -- out.wav` in `desktop/core`.
+The phone and the PC must run the same version for sound pairing, because the tones changed. An older sound will not decode.
+
+If it does not work: raise the PC volume, move the phone closer, and check that Tailscale is on for both. You can listen to the sound with `cargo run --example pair_wav -- out.wav` in `desktop/core`. That WAV contains a token: delete it after use.
 
 ### Manual setup
 
@@ -118,6 +120,8 @@ Recognition is restricted to your wake phrase and the command list the PC sends 
 ## Protocol
 
 JSON text frames over WebSocket, port 8765 by default.
+
+The pairing sound is a version 2 modem frame with the port, one-time code, token and host, protected by a CRC-16. The WebSocket exchange below still confirms the pairing.
 
 ```
 phone -> pc   {"type":"hello","token":"...","device":"Pixel 8"}      first frame, within 5 s
@@ -271,4 +275,4 @@ Prompts can't repeat a built-in command, a phrase the phone handles itself ("wak
 
 ## Pairing confirmation
 
-When a phone decodes the pairing sound and redeems its one-time code, the PC stops playing the sound at once, plays a short confirmation chime, and the PC window shows "Phone paired."
+When a phone decodes the pairing sound, it saves the token, then redeems the one-time code. The PC stops playing the sound at once, plays a short confirmation chime, and the PC window shows "Phone paired."
