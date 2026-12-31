@@ -1,0 +1,25 @@
+name: cleanup-artifacts
+
+# Delete all workflow artifacts without starting a build. The build and release
+# workflows run the same cleanup before they start.
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+# Builds and releases delete old artifacts first, so do not overlap them.
+concurrency:
+  group: voicedeck-artifacts
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete old artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/delete_artifacts.sh

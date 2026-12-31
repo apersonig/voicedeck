@@ -4,8 +4,26 @@ name: build
 on:
   workflow_dispatch:
 
+# A build deletes old artifacts first, so do not let two artifact-producing runs overlap.
+concurrency:
+  group: voicedeck-artifacts
+  cancel-in-progress: false
+
 jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete old artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/delete_artifacts.sh
+
   android:
+    needs: cleanup
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,8 +44,10 @@ jobs:
         with:
           name: voicedeck-android-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 1
 
   desktop:
+    needs: cleanup
     strategy:
       fail-fast: false
       matrix:
@@ -70,3 +90,4 @@ jobs:
         with:
           name: voicedeck-desktop-${{ matrix.os }}
           path: desktop/app/src-tauri/target/release/bundle/**
+          retention-days: 1

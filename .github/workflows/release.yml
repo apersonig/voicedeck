@@ -17,12 +17,25 @@ on:
 permissions:
   contents: read
 
-# Two releases at once would fight over the same tag.
+# Builds delete old artifacts first, and two releases at once would fight over the same tag.
 concurrency:
-  group: release
+  group: voicedeck-artifacts
   cancel-in-progress: false
 
 jobs:
+  cleanup:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete old artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/delete_artifacts.sh
+
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -57,7 +70,7 @@ jobs:
           fi
 
   android:
-    needs: version
+    needs: [version, cleanup]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,9 +97,10 @@ jobs:
         with:
           name: release-android
           path: out/*.apk
+          retention-days: 1
 
   windows:
-    needs: version
+    needs: [version, cleanup]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,6 +134,7 @@ jobs:
         with:
           name: release-windows
           path: desktop/app/src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 1
 
   publish:
     needs: [version, android, windows]
