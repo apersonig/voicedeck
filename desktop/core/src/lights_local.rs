@@ -153,7 +153,10 @@ impl Session {
         self.send(CMD_DP_QUERY, body.as_bytes(), self.key)?;
         let frame = self.receive()?;
         if frame.retcode != 0 {
-            return Err(format!("the light refused the status request (code {})", frame.retcode));
+            return Err(format!(
+                "the light refused the status request (code {})",
+                frame.retcode
+            ));
         }
         let first = parse_dps(&frame.payload);
         if first.is_ok() {
@@ -163,7 +166,10 @@ impl Session {
         self.send(CMD_DP_QUERY_NEW, body.as_bytes(), self.key)?;
         let frame = self.receive()?;
         if frame.retcode != 0 {
-            return Err(format!("the light refused the status request (code {})", frame.retcode));
+            return Err(format!(
+                "the light refused the status request (code {})",
+                frame.retcode
+            ));
         }
         parse_dps(&frame.payload)
     }
@@ -181,7 +187,10 @@ impl Session {
         // Do not report a change we could not confirm. A dead connection or a refusal is an error.
         let frame = self.receive()?;
         if frame.retcode != 0 {
-            return Err(format!("the light refused the command (code {})", frame.retcode));
+            return Err(format!(
+                "the light refused the command (code {})",
+                frame.retcode
+            ));
         }
         Ok(())
     }
@@ -294,7 +303,10 @@ fn key_bytes(key: &str) -> Result<[u8; 16], String> {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn hmac_sha(key: &[u8], data: &[u8]) -> [u8; 32] {
@@ -324,7 +336,11 @@ fn pad(data: &[u8]) -> Vec<u8> {
 
 fn unpad(data: &[u8]) -> Result<Vec<u8>, String> {
     let n = *data.last().ok_or("the light sent an empty payload")? as usize;
-    if n == 0 || n > 16 || n > data.len() || !data[data.len() - n..].iter().all(|b| *b as usize == n) {
+    if n == 0
+        || n > 16
+        || n > data.len()
+        || !data[data.len() - n..].iter().all(|b| *b as usize == n)
+    {
         return Err("could not read the answer from the light. Check the local key.".into());
     }
     Ok(data[..data.len() - n].to_vec())
@@ -344,7 +360,12 @@ fn ecb(key: &[u8; 16], data: &[u8], encrypt: bool) -> Vec<u8> {
     out
 }
 
-fn gcm_encrypt(key: &[u8; 16], nonce: [u8; 12], aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, String> {
+fn gcm_encrypt(
+    key: &[u8; 16],
+    nonce: [u8; 12],
+    aad: &[u8],
+    plain: &[u8],
+) -> Result<Vec<u8>, String> {
     let cipher = Aes128Gcm::new_from_slice(key).map_err(|_| "bad local key length")?;
     cipher
         .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad })
@@ -363,7 +384,8 @@ fn gcm_decrypt(key: &[u8; 16], nonce: &[u8], aad: &[u8], body: &[u8]) -> Result<
 
 /// True when the bytes start with "3.x" and 12 zero bytes.
 fn strip_version_header(data: &[u8]) -> Option<&[u8]> {
-    if data.len() >= 15 && data[0] == b'3' && data[1] == b'.' && data[3..15].iter().all(|b| *b == 0) {
+    if data.len() >= 15 && data[0] == b'3' && data[1] == b'.' && data[3..15].iter().all(|b| *b == 0)
+    {
         Some(&data[15..])
     } else {
         None
@@ -467,7 +489,9 @@ fn decode_frame(frame: &[u8], version: Version, key: [u8; 16]) -> Result<Frame, 
         let signed = &frame[..16 + len - tail];
         if version.is_hmac() {
             if hmac_sha(&key, signed) != body[len - tail..len - 4] {
-                return Err("the answer from the light did not pass its check. Check the local key.".into());
+                return Err(
+                    "the answer from the light did not pass its check. Check the local key.".into(),
+                );
             }
         } else if crc32(signed) != be32(frame, 16 + len - 8) {
             return Err("the answer from the light was damaged".into());
@@ -483,7 +507,11 @@ fn decode_frame(frame: &[u8], version: Version, key: [u8; 16]) -> Result<Frame, 
         } else {
             ecb(&key, encrypted, false)
         };
-        return Ok(Frame { cmd, retcode, payload: unpad(&plain)? });
+        return Ok(Frame {
+            cmd,
+            retcode,
+            payload: unpad(&plain)?,
+        });
     }
     if prefix == PREFIX_6699 {
         let cmd = be32(frame, 12);
@@ -505,13 +533,18 @@ fn decode_frame(frame: &[u8], version: Version, key: [u8; 16]) -> Result<Frame, 
         } else {
             (0, plain)
         };
-        return Ok(Frame { cmd, retcode, payload });
+        return Ok(Frame {
+            cmd,
+            retcode,
+            payload,
+        });
     }
     Err("the light did not answer with a Tuya message".into())
 }
 
 fn parse_dps(payload: &[u8]) -> Result<BTreeMap<String, Value>, String> {
-    let value: Value = serde_json::from_slice(payload).map_err(|_| "could not read the light's state".to_string())?;
+    let value: Value = serde_json::from_slice(payload)
+        .map_err(|_| "could not read the light's state".to_string())?;
     let dps = value
         .get("dps")
         .or_else(|| value.get("data").and_then(|d| d.get("dps")))
@@ -582,11 +615,19 @@ fn parse_broadcast(data: &[u8], from: SocketAddr) -> Option<(String, String, Opt
         candidates.push(clear);
     }
     for v in candidates {
-        let id = v["gwId"].as_str().or_else(|| v["devId"].as_str()).unwrap_or("").to_string();
+        let id = v["gwId"]
+            .as_str()
+            .or_else(|| v["devId"].as_str())
+            .unwrap_or("")
+            .to_string();
         if id.is_empty() {
             continue;
         }
-        let ip = v["ip"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| from.ip().to_string());
+        let ip = v["ip"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| from.ip().to_string());
         let version = v["version"]
             .as_str()
             .map(str::to_string)
@@ -607,12 +648,19 @@ fn open_udp(data: &[u8]) -> Option<Value> {
 
 /// Parses a broadcast JSON, ignoring the zero padding some bulbs add.
 fn json_bytes(data: &[u8]) -> Option<Value> {
-    let end = data.iter().rposition(|b| *b != 0).map(|i| i + 1).unwrap_or(0);
+    let end = data
+        .iter()
+        .rposition(|b| *b != 0)
+        .map(|i| i + 1)
+        .unwrap_or(0);
     serde_json::from_slice(&data[..end]).ok()
 }
 
 fn addr(ip: &str) -> Result<SocketAddr, String> {
-    let ip: IpAddr = ip.trim().parse().map_err(|_| format!("\"{ip}\" is not an IP address."))?;
+    let ip: IpAddr = ip
+        .trim()
+        .parse()
+        .map_err(|_| format!("\"{ip}\" is not an IP address."))?;
     Ok(SocketAddr::new(ip, PORT))
 }
 
@@ -664,7 +712,9 @@ fn probe(a: SocketAddr, id: &str, key: &str, timeout: Duration) -> Result<Versio
             Err(e) => last = e,
         }
     }
-    Err(format!("the light did not answer on the local network: {last}"))
+    Err(format!(
+        "the light did not answer on the local network: {last}"
+    ))
 }
 
 /// One command as local data points, built from the current state of the bulb.
@@ -672,9 +722,16 @@ fn probe(a: SocketAddr, id: &str, key: &str, timeout: Duration) -> Result<Versio
 /// Bulbs use standard numbers: 20 = on/off, 21 = mode, 22 = brightness, 23 = white
 /// temperature, 24 = colour. A few old bulbs use 1, 2, 3 and 5 instead, so those are accepted
 /// when they are the ones the bulb reports.
-pub fn change(cmd: crate::lights::LightCmd, dps: &BTreeMap<String, Value>) -> Result<Value, String> {
+pub fn change(
+    cmd: crate::lights::LightCmd,
+    dps: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
     use crate::lights::LightCmd;
-    let present = |ids: &[&str]| ids.iter().find(|id| dps.contains_key(**id)).map(|id| id.to_string());
+    let present = |ids: &[&str]| {
+        ids.iter()
+            .find(|id| dps.contains_key(**id))
+            .map(|id| id.to_string())
+    };
     let mut out = Map::new();
 
     match cmd {
@@ -691,9 +748,23 @@ pub fn change(cmd: crate::lights::LightCmd, dps: &BTreeMap<String, Value>) -> Re
             } else {
                 return Err("this light cannot be dimmed".into());
             };
-            let current = dps.get(&key).and_then(Value::as_i64).unwrap_or((min + max) / 2);
+            let current = dps
+                .get(&key)
+                .and_then(Value::as_i64)
+                .unwrap_or((min + max) / 2);
             let next = crate::lights::step_brightness(current, min, max, cmd == LightCmd::Brighter);
             out.insert(key, Value::from(next));
+        }
+        LightCmd::Brightness(percent) => {
+            let (key, min, max) = if let Some(k) = present(&["22"]) {
+                (k, 10, 1000)
+            } else if let Some(k) = present(&["2"]) {
+                (k, 25, 255)
+            } else {
+                return Err("this light cannot be dimmed".into());
+            };
+            let value = min + (max - min) * percent.min(100) as i64 / 100;
+            out.insert(key, Value::from(value));
         }
         LightCmd::White(cool) => {
             if let Some(key) = present(&["23"]) {
@@ -719,7 +790,10 @@ pub fn change(cmd: crate::lights::LightCmd, dps: &BTreeMap<String, Value>) -> Re
                 out.insert("21".into(), Value::from("colour"));
             }
             let v = colour_value(dps.get(&key)).clamp(1, max);
-            out.insert(key, Value::from(format!("{hue:04x}{saturation:04x}{v:04x}")));
+            out.insert(
+                key,
+                Value::from(format!("{hue:04x}{saturation:04x}{v:04x}")),
+            );
         }
     }
     Ok(Value::Object(out))
@@ -728,7 +802,9 @@ pub fn change(cmd: crate::lights::LightCmd, dps: &BTreeMap<String, Value>) -> Re
 /// The value (brightness) part of a stored colour, as 0 to 1000.
 fn colour_value(value: Option<&Value>) -> u16 {
     match value {
-        Some(Value::String(s)) if s.len() == 12 => u16::from_str_radix(&s[8..12], 16).unwrap_or(1000),
+        Some(Value::String(s)) if s.len() == 12 => {
+            u16::from_str_radix(&s[8..12], 16).unwrap_or(1000)
+        }
         Some(Value::Object(o)) => o.get("v").and_then(Value::as_u64).unwrap_or(1000) as u16,
         _ => 1000,
     }
@@ -746,7 +822,10 @@ mod tests {
     const NONCE: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     fn k() -> [u8; 16] {
@@ -772,19 +851,31 @@ mod tests {
     fn frames_match_the_reference() {
         // 3.3 status query: no text header, CRC32.
         let want = "000055aa000000010000000a000000484fccec16027646a67de7d69a81745b28f453edabddc7e4a952cbebbac1e4aed6552ae08abc57c95ce6eea621e55242e765ac5e1d1e3c3c395817ca95740225b43360e9580000aa55";
-        assert_eq!(encode_frame(Version::V33, &k(), 1, CMD_DP_QUERY, DATA, NONCE), hex(want));
+        assert_eq!(
+            encode_frame(Version::V33, &k(), 1, CMD_DP_QUERY, DATA, NONCE),
+            hex(want)
+        );
 
         // 3.3 control: "3.3" + 12 zeros sits outside the encryption.
         let want = "000055aa000000010000000700000057332e330000000000000000000000004fccec16027646a67de7d69a81745b28f453edabddc7e4a952cbebbac1e4aed6552ae08abc57c95ce6eea621e55242e765ac5e1d1e3c3c395817ca95740225b47b3427790000aa55";
-        assert_eq!(encode_frame(Version::V33, &k(), 1, CMD_CONTROL, DATA, NONCE), hex(want));
+        assert_eq!(
+            encode_frame(Version::V33, &k(), 1, CMD_CONTROL, DATA, NONCE),
+            hex(want)
+        );
 
         // 3.4 status query: HMAC-SHA256 instead of CRC32.
         let want = "000055aa000000010000000a000000644fccec16027646a67de7d69a81745b28f453edabddc7e4a952cbebbac1e4aed6552ae08abc57c95ce6eea621e55242e765ac5e1d1e3c3c395817ca95740225b44ab9921c3905a8f50c3bb3c2c92f2c988db471941dae309fd8890ebf3b57cae00000aa55";
-        assert_eq!(encode_frame(Version::V34, &k(), 1, CMD_DP_QUERY, DATA, NONCE), hex(want));
+        assert_eq!(
+            encode_frame(Version::V34, &k(), 1, CMD_DP_QUERY, DATA, NONCE),
+            hex(want)
+        );
 
         // 3.5 status query: 6699 prefix and AES-GCM.
         let want = "0000669900000000000000010000000a00000055000102030405060708090a0b861da36a5710190cca476579e2b7924965a11e9e2589682a150ac8dfcddec2087c2dbd8f928dbaeb485385a45c5c6a115352391e044173547f19dc40fdd01edf53a5d4b6a52d596c0300009966";
-        assert_eq!(encode_frame(Version::V35, &k(), 1, CMD_DP_QUERY, DATA, NONCE), hex(want));
+        assert_eq!(
+            encode_frame(Version::V35, &k(), 1, CMD_DP_QUERY, DATA, NONCE),
+            hex(want)
+        );
     }
 
     #[test]
@@ -806,8 +897,10 @@ mod tests {
 
     #[test]
     fn colour_keeps_brightness_and_uses_degrees() {
-        let dps: BTreeMap<String, Value> =
-            serde_json::from_value(json!({"20": true, "21": "white", "22": 500, "23": 250, "24": "000003e801f4"})).unwrap();
+        let dps: BTreeMap<String, Value> = serde_json::from_value(
+            json!({"20": true, "21": "white", "22": 500, "23": 250, "24": "000003e801f4"}),
+        )
+        .unwrap();
         assert_eq!(
             change(crate::lights::LightCmd::Colour(240), &dps).unwrap(),
             json!({"21": "colour", "24": "00f003e801f4"})
@@ -816,23 +909,47 @@ mod tests {
             change(crate::lights::LightCmd::White(50), &dps).unwrap(),
             json!({"21": "white", "23": 500})
         );
-        assert_eq!(change(crate::lights::LightCmd::On, &dps).unwrap(), json!({"20": true}));
-        assert_eq!(change(crate::lights::LightCmd::Off, &dps).unwrap(), json!({"20": false}));
+        assert_eq!(
+            change(crate::lights::LightCmd::On, &dps).unwrap(),
+            json!({"20": true})
+        );
+        assert_eq!(
+            change(crate::lights::LightCmd::Off, &dps).unwrap(),
+            json!({"20": false})
+        );
         assert_eq!(
             change(crate::lights::LightCmd::Brighter, &dps).unwrap(),
             json!({"22": 698})
+        );
+        assert_eq!(
+            change(crate::lights::LightCmd::Brightness(30), &dps).unwrap(),
+            json!({"22": 307})
         );
     }
 
     #[test]
     fn old_bulbs_use_their_own_ranges() {
         let dps: BTreeMap<String, Value> =
-            serde_json::from_value(json!({"1": true, "2": 100, "3": 0, "5": "000003e803e8"})).unwrap();
-        assert_eq!(change(crate::lights::LightCmd::Off, &dps).unwrap(), json!({"1": false}));
+            serde_json::from_value(json!({"1": true, "2": 100, "3": 0, "5": "000003e803e8"}))
+                .unwrap();
+        assert_eq!(
+            change(crate::lights::LightCmd::Off, &dps).unwrap(),
+            json!({"1": false})
+        );
         // DP 2 is 25..255, so a step is 46.
-        assert_eq!(change(crate::lights::LightCmd::Dimmer, &dps).unwrap(), json!({"2": 54}));
+        assert_eq!(
+            change(crate::lights::LightCmd::Dimmer, &dps).unwrap(),
+            json!({"2": 54})
+        );
+        assert_eq!(
+            change(crate::lights::LightCmd::Brightness(50), &dps).unwrap(),
+            json!({"2": 140})
+        );
         // DP 3 is 0..255.
-        assert_eq!(change(crate::lights::LightCmd::White(50), &dps).unwrap(), json!({"3": 127}));
+        assert_eq!(
+            change(crate::lights::LightCmd::White(50), &dps).unwrap(),
+            json!({"3": 127})
+        );
         // DP 5 uses 0..255 for saturation and value.
         assert_eq!(
             change(crate::lights::LightCmd::Colour(0), &dps).unwrap(),
@@ -845,18 +962,27 @@ mod tests {
         let from: SocketAddr = "192.168.1.9:6667".parse().unwrap();
         let text = br#"{"ip":"192.168.1.50","gwId":"abc","version":"3.3"}"#;
         let (id, ip, v) = parse_broadcast(text, from).unwrap();
-        assert_eq!((id.as_str(), ip.as_str(), v), ("abc", "192.168.1.50", Some(Version::V33)));
+        assert_eq!(
+            (id.as_str(), ip.as_str(), v),
+            ("abc", "192.168.1.50", Some(Version::V33))
+        );
 
         // 3.3 bulbs encrypt with the public key.
         let encrypted = ecb(&UDP_KEY, &pad(text), true);
         let (id, ip, v) = parse_broadcast(&encrypted, from).unwrap();
-        assert_eq!((id.as_str(), ip.as_str(), v), ("abc", "192.168.1.50", Some(Version::V33)));
+        assert_eq!(
+            (id.as_str(), ip.as_str(), v),
+            ("abc", "192.168.1.50", Some(Version::V33))
+        );
 
         // 3.5 bulbs send a 6699 AES-GCM frame with the same public key.
         let text = br#"{"ip":"192.168.1.51","gwId":"abc","version":"3.5"}"#;
         let frame = frame_6699(1, 19, text, &UDP_KEY, NONCE);
         let (id, ip, v) = parse_broadcast(&frame, from).unwrap();
-        assert_eq!((id.as_str(), ip.as_str(), v), ("abc", "192.168.1.51", Some(Version::V35)));
+        assert_eq!(
+            (id.as_str(), ip.as_str(), v),
+            ("abc", "192.168.1.51", Some(Version::V35))
+        );
 
         assert!(parse_broadcast(b"not a tuya packet", from).is_none());
     }
@@ -880,7 +1006,16 @@ mod tests {
         let len = be32(&head, 12) as usize;
         let mut body = vec![0u8; len];
         stream.read_exact(&mut body).unwrap();
-        assert_eq!(crc32(&head[..16].iter().copied().chain(body[..len - 8].iter().copied()).collect::<Vec<_>>()), be32(&body, len - 8));
+        assert_eq!(
+            crc32(
+                &head[..16]
+                    .iter()
+                    .copied()
+                    .chain(body[..len - 8].iter().copied())
+                    .collect::<Vec<_>>()
+            ),
+            be32(&body, len - 8)
+        );
         let encrypted = &body[..len - 8];
         let clear = if version == Version::V34 {
             ecb(&k(), encrypted, false)
@@ -908,22 +1043,32 @@ mod tests {
             assert_eq!(cmd, CMD_DP_QUERY);
             let request: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(request["devId"], "abc");
-            s.write_all(&answer_33(2, CMD_DP_QUERY, r#"{"devId":"abc","dps":{"20":false,"21":"white","22":500,"24":"000003e803e8"}}"#)).unwrap();
+            s.write_all(&answer_33(
+                2,
+                CMD_DP_QUERY,
+                r#"{"devId":"abc","dps":{"20":false,"21":"white","22":500,"24":"000003e803e8"}}"#,
+            ))
+            .unwrap();
 
             let (cmd, body) = read_request(&mut s, Version::V33);
             assert_eq!(cmd, CMD_CONTROL);
             let request: Value = serde_json::from_slice(&body).unwrap();
-            s.write_all(&answer_33(3, CMD_CONTROL, r#"{"devId":"abc"}"#)).unwrap();
+            s.write_all(&answer_33(3, CMD_CONTROL, r#"{"devId":"abc"}"#))
+                .unwrap();
             request
         });
 
-        let mut session = Session::open_at(a, "abc", KEY, Version::V33, Duration::from_secs(2)).unwrap();
+        let mut session =
+            Session::open_at(a, "abc", KEY, Version::V33, Duration::from_secs(2)).unwrap();
         let dps = session.dps().unwrap();
         assert_eq!(dps["20"], json!(false));
         let change = change(crate::lights::LightCmd::Colour(240), &dps).unwrap();
         session.control(change).unwrap();
         let request = bulb.join().unwrap();
-        assert_eq!(request["dps"], json!({"21": "colour", "24": "00f003e803e8"}));
+        assert_eq!(
+            request["dps"],
+            json!({"21": "colour", "24": "00f003e803e8"})
+        );
     }
 
     /// Reads one client request from a fake bulb and decrypts it.
@@ -946,7 +1091,10 @@ mod tests {
         let clear = if prefix == PREFIX_55AA {
             let tail = if version.is_hmac() { 36 } else { 8 };
             if version.is_hmac() {
-                assert_eq!(hmac_sha(key, &frame[..header_len + body_len - 36]), &body[body_len - 36..body_len - 4]);
+                assert_eq!(
+                    hmac_sha(key, &frame[..header_len + body_len - 36]),
+                    &body[body_len - 36..body_len - 4]
+                );
             }
             unpad(&ecb(key, &body[..body_len - tail], false)).unwrap()
         } else {
@@ -956,7 +1104,14 @@ mod tests {
     }
 
     /// Writes one answer from a fake bulb.
-    fn write_reply(stream: &mut TcpStream, version: Version, key: &[u8; 16], seq: u32, cmd: u32, text: &[u8]) {
+    fn write_reply(
+        stream: &mut TcpStream,
+        version: Version,
+        key: &[u8; 16],
+        seq: u32,
+        cmd: u32,
+        text: &[u8],
+    ) {
         let frame = if version.is_hmac() {
             let mut body = 0u32.to_be_bytes().to_vec();
             body.extend(ecb(key, &pad(text), true));
@@ -993,15 +1148,32 @@ mod tests {
             assert_eq!(cmd, CMD_DP_QUERY);
             let query: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(query["devId"], "abc");
-            write_reply(&mut s, Version::V34, &session, 4, CMD_DP_QUERY, br#"{"dps":{"20":true,"22":500}}"#);
+            write_reply(
+                &mut s,
+                Version::V34,
+                &session,
+                4,
+                CMD_DP_QUERY,
+                br#"{"dps":{"20":true,"22":500}}"#,
+            );
             let (cmd, _) = read_client(&mut s, Version::V34, &session);
             assert_eq!(cmd, CMD_CONTROL);
-            write_reply(&mut s, Version::V34, &session, 5, CMD_CONTROL, br#"{"devId":"abc"}"#);
+            write_reply(
+                &mut s,
+                Version::V34,
+                &session,
+                5,
+                CMD_CONTROL,
+                br#"{"devId":"abc"}"#,
+            );
         });
-        let mut session = Session::open_at(a, "abc", KEY, Version::V34, Duration::from_secs(2)).unwrap();
+        let mut session =
+            Session::open_at(a, "abc", KEY, Version::V34, Duration::from_secs(2)).unwrap();
         let dps = session.dps().unwrap();
         assert_eq!(dps["20"], json!(true));
-        session.control(change(crate::lights::LightCmd::Off, &dps).unwrap()).unwrap();
+        session
+            .control(change(crate::lights::LightCmd::Off, &dps).unwrap())
+            .unwrap();
         bulb.join().unwrap();
     }
 
@@ -1029,18 +1201,35 @@ mod tests {
             }
             let (cmd, _) = read_client(&mut s, Version::V35, &session);
             assert_eq!(cmd, CMD_DP_QUERY);
-            write_reply(&mut s, Version::V35, &session, 4, CMD_DP_QUERY, br#"{"dps":{"20":true,"22":500}}"#);
+            write_reply(
+                &mut s,
+                Version::V35,
+                &session,
+                4,
+                CMD_DP_QUERY,
+                br#"{"dps":{"20":true,"22":500}}"#,
+            );
             let (cmd, body) = read_client(&mut s, Version::V35, &session);
             assert_eq!(cmd, CMD_CONTROL);
             let body = strip_version_header(&body).unwrap_or(&body);
             let request: Value = serde_json::from_slice(body).unwrap();
             assert_eq!(request["dps"], json!({"20": false}));
-            write_reply(&mut s, Version::V35, &session, 5, CMD_CONTROL, br#"{"devId":"abc"}"#);
+            write_reply(
+                &mut s,
+                Version::V35,
+                &session,
+                5,
+                CMD_CONTROL,
+                br#"{"devId":"abc"}"#,
+            );
         });
-        let mut session = Session::open_at(a, "abc", KEY, Version::V35, Duration::from_secs(2)).unwrap();
+        let mut session =
+            Session::open_at(a, "abc", KEY, Version::V35, Duration::from_secs(2)).unwrap();
         let dps = session.dps().unwrap();
         assert_eq!(dps["20"], json!(true));
-        session.control(change(crate::lights::LightCmd::Off, &dps).unwrap()).unwrap();
+        session
+            .control(change(crate::lights::LightCmd::Off, &dps).unwrap())
+            .unwrap();
         bulb.join().unwrap();
     }
 
@@ -1055,9 +1244,11 @@ mod tests {
             let other = key_bytes("ffffffffffffffff").unwrap();
             let mut body = 0u32.to_be_bytes().to_vec();
             body.extend(ecb(&other, &pad(b"{}"), true));
-            s.write_all(&frame_55aa(2, CMD_DP_QUERY, &body, false, &other)).unwrap();
+            s.write_all(&frame_55aa(2, CMD_DP_QUERY, &body, false, &other))
+                .unwrap();
         });
-        let mut session = Session::open_at(a, "abc", KEY, Version::V33, Duration::from_secs(2)).unwrap();
+        let mut session =
+            Session::open_at(a, "abc", KEY, Version::V33, Duration::from_secs(2)).unwrap();
         let e = session.dps().unwrap_err();
         assert!(e.contains("local key") || e.contains("padding"), "{e}");
         bulb.join().unwrap();

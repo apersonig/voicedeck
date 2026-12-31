@@ -31,6 +31,9 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
         /** A newer version was found by the PC. */
         fun onUpdate(message: String)
 
+        /** A timer or reminder finished on the PC. */
+        fun onNotify(title: String, message: String)
+
         /** Connection-level information (wrong token, nothing configured). Must not buzz the phone. */
         fun onNotice(message: String)
     }
@@ -70,6 +73,13 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
         return socket?.send(msg.toString()) == true
     }
 
+    /** Shares text or a link to the PC, which types it into the active window. */
+    fun sendInput(text: String): Boolean {
+        if (!ready) return false
+        val msg = JSONObject().put("type", "input").put("id", nextId++).put("text", text)
+        return socket?.send(msg.toString()) == true
+    }
+
     private fun connect() {
         if (!running) return
         val hosts = prefs.hostList()
@@ -96,6 +106,7 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
                     .put("type", "hello")
                     .put("token", token)
                     .put("device", Build.MODEL)
+                    .put("device_id", prefs.deviceId)
                 webSocket.send(hello.toString())
             }
 
@@ -112,6 +123,7 @@ class DeskLink(private val prefs: Prefs, private val cb: Callback) {
                         if (m != null && m.length() > 0) cb.onMacs(List(m.length()) { m.getString(it) })
                     }
                     "update" -> cb.onUpdate(v.optString("message"))
+                    "notify" -> cb.onNotify(v.optString("title"), v.optString("message"))
                     "agent" -> cb.onAgent(v.optString("status"), v.optString("message"))
                     "result" -> cb.onResult(v.optBoolean("ok"), v.optString("message"))
                     "error" -> cb.onNotice("PC refused the connection: ${v.optString("message")}")

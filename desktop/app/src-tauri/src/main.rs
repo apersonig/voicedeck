@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use deck_core::{commands, pairing, server, update, Action, Config, Executor, PairState, SystemExecutor};
+use deck_core::{
+    commands, pairing, routines, server, update, Action, Config, Executor, PairState, PhoneInfo,
+    Phones, SystemExecutor,
+};
 use serde::Serialize;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -50,10 +53,15 @@ struct Info {
     server_error: String,
     address: String,
     lights_ready: bool,
+    phones: Vec<PhoneInfo>,
 }
 
 #[tauri::command]
-fn info(cfg: tauri::State<'_, Arc<Config>>, status: tauri::State<'_, Arc<ServerState>>) -> Info {
+fn info(
+    cfg: tauri::State<'_, Arc<Config>>,
+    status: tauri::State<'_, Arc<ServerState>>,
+    phones: tauri::State<'_, Arc<Phones>>,
+) -> Info {
     Info {
         os: server::os_name(),
         port: cfg.port,
@@ -70,6 +78,16 @@ fn info(cfg: tauri::State<'_, Arc<Config>>, status: tauri::State<'_, Arc<ServerS
             deck_core::net::host_for_bind(&cfg.bind).as_deref(),
         ),
         lights_ready: cfg.lights.configured(),
+        phones: phones.list(),
+    }
+}
+
+#[tauri::command]
+fn forget_phone(id: String, phones: tauri::State<'_, Arc<Phones>>) -> Result<String, String> {
+    if phones.remove(&id) {
+        Ok("Phone removed. It must pair again to connect.".into())
+    } else {
+        Err("That phone is no longer in the list.".into())
     }
 }
 
@@ -80,12 +98,6 @@ fn pair_phone(
     pair: tauri::State<'_, Arc<PairState>>,
     pairing_slot: tauri::State<'_, Pairing>,
 ) -> Result<String, String> {
-    if cfg.token.len() > pairing::MAX_TOKEN {
-        return Err(format!(
-            "The token is too long for the pairing sound. Shorten it in Settings to {} characters or fewer.",
-            pairing::MAX_TOKEN
-        ));
-    }
     let done = pairing_slot
         .begin()
         .ok_or("The pairing sound is already playing. Wait for it to finish, then try again.")?;
@@ -118,7 +130,7 @@ fn pair_phone(
         }
     });
     Ok(format!(
-        "Playing the 56k pairing call for {host}. Hold the phone near the speakers. It carries the token, so do not record it. The phone app must be the same version."
+        "Playing the 56k pairing call for {host}. Hold the phone near the speakers. The phone gets its own token over the network after it hears the call. The phone app must be the same version."
     ))
 }
 
@@ -163,9 +175,13 @@ fn get_settings(cfg: tauri::State<'_, Arc<Config>>) -> Result<serde_json::Value,
 }
 
 #[tauri::command]
-fn save_settings(settings: serde_json::Value, cfg: tauri::State<'_, Arc<Config>>) -> Result<String, String> {
+fn save_settings(
+    settings: serde_json::Value,
+    cfg: tauri::State<'_, Arc<Config>>,
+) -> Result<String, String> {
     let new = Config::from_settings(settings, &cfg)?;
-    new.save().map_err(|e| format!("Could not write the config file: {e}"))?;
+    new.save()
+        .map_err(|e| format!("Could not write the config file: {e}"))?;
     Ok("Saved. Restart VoiceDeck to apply the changes.".into())
 }
 
@@ -196,7 +212,8 @@ async fn light(
     cfg: tauri::State<'_, Arc<Config>>,
     exec: tauri::State<'_, Arc<SystemExecutor>>,
 ) -> Result<String, String> {
-    let action = commands::parse(&phrase, &cfg).ok_or_else(|| format!("Unknown light command: {phrase}"))?;
+    let action =
+        commands::parse(&phrase, &cfg).ok_or_else(|| format!("Unknown light command: {phrase}"))?;
     let is_light = matches!(
         action,
         Action::LightsOn
@@ -250,7 +267,12 @@ async fn install_update(
     if !cfg!(target_os = "windows") {
         return Err("Automatic install is only available on Windows.".into());
     }
-    let asset = latest.lock().unwrap().as_ref().and_then(|r| r.exe.clone()).ok_or("No installer in the latest release. Check for updates first.")?;
+    let asset = latest
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|r| r.exe.clone())
+        .ok_or("No installer in the latest release. Check for updates first.")?;
     let token = cfg.update_token.clone();
     let path = tauri::async_runtime::spawn_blocking(move || update::download(&asset, &token))
         .await
@@ -269,7 +291,12 @@ async fn download_apk(
     cfg: tauri::State<'_, Arc<Config>>,
     latest: tauri::State<'_, Latest>,
 ) -> Result<String, String> {
-    let asset = latest.lock().unwrap().as_ref().and_then(|r| r.apk.clone()).ok_or("No phone app in the latest release.")?;
+    let asset = latest
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|r| r.apk.clone())
+        .ok_or("No phone app in the latest release.")?;
     let name = update::safe_name(&asset.name).ok_or("The release file has no usable name.")?;
     let token = cfg.update_token.clone();
     let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
@@ -287,6 +314,7 @@ async fn download_apk(
 fn main() {
     let cfg = Arc::new(Config::load_or_create().expect("could not load or create config"));
     let pair = Arc::new(PairState::new());
+    let phones = Arc::new(Phones::load_or_create());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -295,11 +323,13 @@ fn main() {
         ))
         .manage(cfg.clone())
         .manage(pair.clone())
+        .manage(phones.clone())
         .manage(Pairing::default())
         .manage(Latest::new(None))
         .invoke_handler(tauri::generate_handler![
             info,
             pair_phone,
+            forget_phone,
             app_version,
             get_settings,
             save_settings,
@@ -345,14 +375,98 @@ fn main() {
                     }
                 });
             }
+            // Time routines. A minute is handled once; a slow routine can delay the next check.
+            {
+                let (exec, cfg) = (exec.clone(), cfg.clone());
+                std::thread::spawn(move || {
+                    let mut last = String::new();
+                    loop {
+                        let now = chrono::Local::now();
+                        let stamp = now.format("%Y-%m-%d %H:%M").to_string();
+                        if stamp != last {
+                            last = stamp;
+                            for (key, text) in &cfg.routines {
+                                if key.trim().eq_ignore_ascii_case("connect")
+                                    || key.trim().eq_ignore_ascii_case("unlock")
+                                {
+                                    continue;
+                                }
+                                let Ok(Some(schedule)) = routines::Schedule::parse(key) else {
+                                    continue;
+                                };
+                                if schedule.matches(&now) {
+                                    let action = commands::parse(text, &cfg)
+                                        .unwrap_or_else(|| Action::Custom(text.clone()));
+                                    let _ = exec.run(&action);
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(20));
+                    }
+                });
+            }
+            // Windows unlock routine. PowerShell watches the input desktop and prints one line
+            // when the lock screen goes away. It is restarted if it exits.
+            #[cfg(target_os = "windows")]
+            {
+                use std::io::{BufRead, BufReader};
+                use std::os::windows::process::CommandExt;
+                use std::process::{Command, Stdio};
+                let (exec, cfg) = (exec.clone(), cfg.clone());
+                std::thread::spawn(move || {
+                    let script = r#"Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class VoiceDeckDesk {
+  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+  [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+}
+'@
+$locked = $false
+while ($true) {
+  $h = [VoiceDeckDesk]::OpenInputDesktop(0, $false, 0x0001)
+  $now = ($h -eq [IntPtr]::Zero)
+  if ($h -ne [IntPtr]::Zero) { [void][VoiceDeckDesk]::CloseDesktop($h) }
+  if ($locked -and -not $now) { [Console]::Out.WriteLine('unlock'); [Console]::Out.Flush() }
+  $locked = $now
+  Start-Sleep -Seconds 2
+}"#;
+                    loop {
+                        let Ok(mut child) = Command::new("powershell")
+                            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+                            .stdout(Stdio::piped())
+                            .creation_flags(0x0800_0000)
+                            .spawn()
+                        else {
+                            std::thread::sleep(std::time::Duration::from_secs(30));
+                            continue;
+                        };
+                        if let Some(out) = child.stdout.take() {
+                            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                                if line.trim() != "unlock" {
+                                    continue;
+                                }
+                                if let Some(text) = cfg.routines.get("unlock") {
+                                    let action = commands::parse(text, &cfg)
+                                        .unwrap_or_else(|| Action::Custom(text.clone()));
+                                    let _ = exec.run(&action);
+                                }
+                            }
+                        }
+                        let _ = child.wait();
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                    }
+                });
+            }
             let c = cfg.clone();
             let p = pair.clone();
             let st = status.clone();
+            let ph = phones.clone();
             tauri::async_runtime::spawn(async move {
                 match tokio::net::TcpListener::bind((c.bind.as_str(), c.port)).await {
                     Ok(listener) => {
                         st.listening.store(true, Ordering::SeqCst);
-                        if let Err(e) = server::serve(listener, c, exec, p, hub).await {
+                        if let Err(e) = server::serve(listener, c, exec, p, hub, ph).await {
                             *st.error.lock().unwrap() = e.to_string();
                             st.listening.store(false, Ordering::SeqCst);
                         }

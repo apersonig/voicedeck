@@ -14,15 +14,15 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Offline listening loop: wake phrase, then one command.
+ * Offline listening loop: wake word, then one command.
  *
- * Both stages use Vosk with a restricted grammar, so only the wake phrase and the
+ * Both stages use Vosk with a restricted grammar, so only the wake words and the
  * known command phrases can ever be recognised. Audio never leaves the phone;
  * only the recognised text is sent to the PC.
  */
 class VoiceEngine(
     private val modelDir: File,
-    wakePhrase: String,
+    wakeSetting: String,
     initialPhrases: List<String>,
     private val cb: Callback,
 ) {
@@ -39,12 +39,15 @@ class VoiceEngine(
         fun onRecorderError(message: String)
     }
 
-    private val wake = wakePhrase.trim().lowercase().ifEmpty { "hey computer" }
+    private val wakes = parseWakeWords(wakeSetting)
+    private val waiting = "Waiting for ${quotedWakeWords(wakeSetting)}"
 
     @Volatile private var phrases: List<String> = initialPhrases.ifEmpty { DEFAULT_PHRASES }
     @Volatile private var dirty = false
     /** While on, anything said after the wake word goes to the screen agent as a task. */
     @Volatile private var passthrough = false
+    /** After a command, keep the command grammar open for a few seconds. */
+    @Volatile private var followUp = false
     @Volatile private var running = false
     private var thread: Thread? = null
 
@@ -61,6 +64,10 @@ class VoiceEngine(
 
     fun setPassthrough(on: Boolean) {
         passthrough = on
+    }
+
+    fun setFollowUp(on: Boolean) {
+        followUp = on
     }
 
     fun setPhrases(p: List<String>) {
@@ -118,12 +125,12 @@ class VoiceEngine(
         var wakeRec = Recognizer(model, RATE.toFloat(), wakeGrammar())
         var cmdRec = Recognizer(model, RATE.toFloat(), commandGrammar())
         var listening = false
+        var follow = false // true while the 5-second follow-up window is open
         var dictRec: Recognizer? = null // free speech, used only to take down an agent task
         var dictating = false
         var dictPrefix = "agent" // what to put in front of the dictated words
         var deadline = 0L
         val buf = ShortArray(RATE / 10) // 100 ms
-        val waiting = "Waiting for \"$wake\""
         cb.onStage(waiting)
 
         fun beginDictation(now: Long, prefix: String = "agent") {
@@ -134,7 +141,13 @@ class VoiceEngine(
             listening = false
             deadline = now + DICTATE_MS
             cb.onWoke()
-            cb.onStage(if (prefix == "kill") "Say who to kill" else "Say the task for the agent")
+            cb.onStage(
+                when (prefix) {
+                    "kill" -> "Say who to kill"
+                    "timer" -> "Say the timer, for example ten minutes"
+                    else -> "Say the task for the agent"
+                },
+            )
         }
 
         fun endDictation() {
@@ -153,6 +166,7 @@ class VoiceEngine(
                 WAKE_PC -> cb.onWakeComputer()
                 "agent" -> { beginDictation(now); return true }
                 "kill" -> { beginDictation(now, "kill"); return true }
+                "timer" -> { beginDictation(now, "timer"); return true }
                 else -> cb.onCommand(text)
             }
             return false
@@ -189,6 +203,8 @@ class VoiceEngine(
                         cb.onHeard(task)
                         if (dictPrefix == "kill") {
                             cb.onCommand("kill $task")
+                        } else if (dictPrefix == "timer") {
+                            cb.onCommand("timer $task")
                         } else if (passthrough && (task in CONTROL || task.startsWith("kill "))) {
                             route(task, now) // "stop agent", "approve", "kill ..." still act as commands
                         } else {
@@ -203,16 +219,30 @@ class VoiceEngine(
                         val t = clean(JSONObject(wakeRec.result).optString("text"))
                         if (t.isNotEmpty()) {
                             cb.onHeard(t)
-                            if (t == wake && passthrough) {
-                                beginDictation(now)
-                            } else if (t == wake) {
-                                listening = true
-                                deadline = now + COMMAND_WINDOW_MS
-                                cmdRec.reset()
-                                cb.onWoke()
-                                cb.onStage("Listening for a command")
-                            } else if (t.startsWith("$wake ")) {
-                                route(t.removePrefix("$wake "), now)
+                            val call = splitWake(t, wakes)
+                            val wake = call?.first
+                            val cmd = call?.second
+                            if (wake != null) {
+                                if (cmd == null) {
+                                    if (passthrough) {
+                                        beginDictation(now)
+                                    } else {
+                                        listening = true
+                                        follow = followUp
+                                        deadline = now + COMMAND_WINDOW_MS
+                                        cmdRec.reset()
+                                        cb.onWoke()
+                                        cb.onStage("Listening for a command")
+                                    }
+                                } else if (!route(cmd, now) && followUp && cmd != "stop") {
+                                    // The wake word and the command came together; keep the
+                                    // follow-up window open so the next command can skip it.
+                                    listening = true
+                                    follow = true
+                                    deadline = now + FOLLOW_MS
+                                    cmdRec.reset()
+                                    cb.onStage("Listening for another command")
+                                }
                             }
                         }
                     }
@@ -224,12 +254,22 @@ class VoiceEngine(
                     if (heard.isNotEmpty()) {
                         cb.onHeard(heard)
                         listening = false
-                        if (!route(heard, now)) {
+                        if (route(heard, now)) {
+                            follow = false // dictation takes over
+                        } else if (follow && followUp && heard != "stop") {
+                            // Follow-up: another command, no wake word, with a fresh 5-second window.
+                            listening = true
+                            deadline = now + FOLLOW_MS
+                            cmdRec.reset()
+                            cb.onStage("Listening for another command")
+                        } else {
+                            follow = false
                             wakeRec.reset()
                             cb.onStage(waiting)
                         }
                     } else if (now > deadline) {
                         listening = false
+                        follow = false
                         wakeRec.reset()
                         cb.onStage(waiting)
                     }
@@ -244,8 +284,11 @@ class VoiceEngine(
 
     private fun wakeGrammar(): String {
         val list = ArrayList<String>()
-        list += wake
-        (phrases + LOCAL).forEach { list += "$wake $it" }
+        val commands = phrases + LOCAL
+        for (wake in wakes) {
+            list += wake
+            commands.forEach { list += "$wake $it" }
+        }
         list += "[unk]"
         return JSONArray(list).toString()
     }
@@ -263,7 +306,35 @@ class VoiceEngine(
     companion object {
         const val RATE = 16000
         const val COMMAND_WINDOW_MS = 6000L
+        const val FOLLOW_MS = 5000L
         const val DICTATE_MS = 15000L
+
+        /** Wake words used until the phone has its own list. No "hey" is needed in front. */
+        val DEFAULT_WAKE_WORDS = listOf("jarvis", "friday")
+        val DEFAULT_WAKE_SETTING = DEFAULT_WAKE_WORDS.joinToString(", ")
+
+        /** Splits "jarvis, friday" into lower-case wake words. Empty input gives the defaults. */
+        fun parseWakeWords(raw: String): List<String> =
+            raw.split(',', ';', '\n')
+                .map { it.trim().lowercase().replace(Regex("\\s+"), " ") }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .ifEmpty { DEFAULT_WAKE_WORDS }
+
+        /** Screen text for the wake words, for example "jarvis" or "friday". */
+        fun quotedWakeWords(raw: String): String =
+            parseWakeWords(raw).joinToString(" or ") { "\"$it\"" }
+
+        /**
+         * If [text] starts with one of [wakes], returns the wake word and the command said with it.
+         * The command is null when only the wake word was said. Returns null when none matched.
+         * The longest wake word is tried first, so "hey jarvis" wins over "jarvis" when both are set.
+         */
+        fun splitWake(text: String, wakes: List<String>): Pair<String, String?>? {
+            val wake = wakes.sortedByDescending { it.length }
+                .firstOrNull { text == it || text.startsWith("$it ") } ?: return null
+            return if (text == wake) wake to null else wake to text.removePrefix("$wake ")
+        }
         // The speech model's word list has no "passthrough", so a phrase containing it could never be
         // recognised. These use ordinary words; the spoken "passthrough" sounds like "pass through".
         val ENABLE = listOf("enable ai pass through", "ai mode on")
@@ -283,7 +354,7 @@ class VoiceEngine(
             "volume up", "louder", "volume down", "quieter", "sound up", "sound down",
             "turn it up", "turn it down", "mute", "unmute", "lock", "lock screen", "screen off",
             "sleep computer", "show desktop", "screenshot", "close all windows",
-            "load model", "unload model", "model off", "stop agent", "cancel agent",
+            "load model", "unload model", "model off", "stop agent", "cancel agent", "stop",
             "describe screen", "what is on screen", "kill this guy", "what time is it",
             "tell me the time", "what is the date", "what day is it",
             "volume up a bit", "volume down a bit", "volume zero",
@@ -293,7 +364,7 @@ class VoiceEngine(
             "lights dimmer", "lights red", "lights orange", "lights yellow",
             "lights green", "lights cyan", "lights blue", "lights purple", "lights pink",
             "lights warm", "lights white", "lights cool", "approve", "reject", "agent",
-            "kill",
+            "kill", "timer",
         )
     }
 }

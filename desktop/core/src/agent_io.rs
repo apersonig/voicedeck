@@ -1,20 +1,22 @@
-//! The real-world parts of the screen agent: screenshots, mouse/keyboard and the Ollama model.
+//! The real-world parts of the screen agent: screenshots, mouse/keyboard and the AI model.
 
 use crate::agent::{AgentDeps, AgentSettings, Brain, Frame, Hands, MouseButton, Screen};
-use crate::model::{self, ModelSettings};
+use crate::model::{self, ModelSettings, Provider};
 use base64::Engine as _;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde_json::{json, Value};
-use std::{thread, time::Duration};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
+use std::{thread, time::Duration};
 
 impl AgentDeps {
     pub fn real(model: &ModelSettings, settings: AgentSettings) -> Self {
         AgentDeps {
             screen: Box::new(ScreenGrabber),
             hands: Box::new(EnigoHands),
-            brain: Box::new(OllamaBrain { settings: model.clone() }),
+            brain: Box::new(ModelBrain {
+                settings: model.clone(),
+            }),
             settings,
         }
     }
@@ -32,19 +34,35 @@ const MAX_H: u32 = 720;
 const BLOCK: u32 = 28;
 
 pub fn target_size(w: u32, h: u32) -> (u32, u32) {
-    let scale = (MAX_W as f64 / w as f64).min(MAX_H as f64 / h as f64).min(1.0);
+    let scale = (MAX_W as f64 / w as f64)
+        .min(MAX_H as f64 / h as f64)
+        .min(1.0);
     let snap = |v: u32| (((v as f64 * scale) as u32) / BLOCK).max(1) * BLOCK;
     (snap(w), snap(h))
 }
 
 /// Shrinks a full-resolution PNG screenshot for the model.
 pub fn prepare_frame(png: &[u8], screen_w: i32, screen_h: i32) -> Result<Frame, String> {
-    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     let (tw, th) = target_size(img.width(), img.height());
-    let small = image::imageops::resize(&img.to_rgba8(), tw, th, image::imageops::FilterType::Triangle);
+    let small = image::imageops::resize(
+        &img.to_rgba8(),
+        tw,
+        th,
+        image::imageops::FilterType::Triangle,
+    );
     let mut out = std::io::Cursor::new(Vec::new());
-    small.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    Ok(Frame { png: out.into_inner(), img_w: tw, img_h: th, screen_w, screen_h })
+    small
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(Frame {
+        png: out.into_inner(),
+        img_w: tw,
+        img_h: th,
+        screen_w,
+        screen_h,
+    })
 }
 
 pub struct ScreenGrabber;
@@ -98,7 +116,11 @@ fn grab_to(path: &std::path::Path) -> Result<(), String> {
         .arg(path)
         .status()
         .map_err(|e| e.to_string())?;
-    if status.success() { Ok(()) } else { Err("screencapture failed (is Screen Recording allowed?)".into()) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err("screencapture failed (is Screen Recording allowed?)".into())
+    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -155,7 +177,12 @@ fn named(token: &str) -> Result<Named, String> {
         "end" => Named::End,
         "pageup" => Named::PageUp,
         "pagedown" => Named::PageDown,
-        f if f.starts_with('f') && f[1..].parse::<u8>().map(|n| (1..=12).contains(&n)).unwrap_or(false) => {
+        f if f.starts_with('f')
+            && f[1..]
+                .parse::<u8>()
+                .map(|n| (1..=12).contains(&n))
+                .unwrap_or(false) =>
+        {
             Named::F(f[1..].parse().unwrap())
         }
         c if c.chars().count() == 1 => Named::Char(c.chars().next().unwrap()),
@@ -171,11 +198,20 @@ fn is_modifier(n: Named) -> bool {
 /// A lone Windows/Command key is allowed: the agent presses it to open the Start menu. The other
 /// modifiers on their own do nothing, so they are rejected instead of wasting a step.
 pub fn parse_combo(combo: &str) -> Result<(Vec<Named>, Named), String> {
-    let tokens: Vec<&str> = combo.split('+').map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> = combo
+        .split('+')
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
     let (last, mods) = tokens.split_last().ok_or("empty key combo")?;
-    let mods = mods.iter().map(|t| named(t)).collect::<Result<Vec<_>, _>>()?;
+    let mods = mods
+        .iter()
+        .map(|t| named(t))
+        .collect::<Result<Vec<_>, _>>()?;
     if mods.iter().any(|m| !is_modifier(*m)) {
-        return Err(format!("\"{combo}\": only the last key may be a non-modifier"));
+        return Err(format!(
+            "\"{combo}\": only the last key may be a non-modifier"
+        ));
     }
     let last = named(last)?;
     if is_modifier(last) && last != Named::Meta {
@@ -229,7 +265,8 @@ fn enigo() -> Result<Enigo, String> {
 impl Hands for EnigoHands {
     fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<(), String> {
         let mut e = enigo()?;
-        e.move_mouse(x, y, Coordinate::Abs).map_err(|e| e.to_string())?;
+        e.move_mouse(x, y, Coordinate::Abs)
+            .map_err(|e| e.to_string())?;
         thread::sleep(Duration::from_millis(80));
         let b = match button {
             MouseButton::Left => Button::Left,
@@ -252,9 +289,12 @@ impl Hands for EnigoHands {
         let (mods, key) = parse_combo(combo)?;
         let mut e = enigo()?;
         for m in &mods {
-            e.key(to_enigo(*m), Direction::Press).map_err(|e| e.to_string())?;
+            e.key(to_enigo(*m), Direction::Press)
+                .map_err(|e| e.to_string())?;
         }
-        let result = e.key(to_enigo(key), Direction::Click).map_err(|e| e.to_string());
+        let result = e
+            .key(to_enigo(key), Direction::Click)
+            .map_err(|e| e.to_string());
         for m in mods.iter().rev() {
             let _ = e.key(to_enigo(*m), Direction::Release); // always let go of modifiers
         }
@@ -262,7 +302,9 @@ impl Hands for EnigoHands {
     }
 
     fn scroll(&self, amount: i32) -> Result<(), String> {
-        enigo()?.scroll(amount, Axis::Vertical).map_err(|e| e.to_string())
+        enigo()?
+            .scroll(amount, Axis::Vertical)
+            .map_err(|e| e.to_string())
     }
 
     fn cursor(&self) -> Result<(i32, i32), String> {
@@ -297,7 +339,7 @@ Rules:
 - Add "risky":true to any action that sends, deletes, buys, closes unsaved work, or cannot be undone.
 - Reply with done only when the screenshot shows the task is complete. Reply with fail if you are stuck."#;
 
-/// JSON schema for one action, handed to Ollama's structured output.
+/// JSON schema for one action, used by Ollama and OpenRouter structured output.
 fn action_schema() -> Value {
     json!({
         "type": "object",
@@ -317,11 +359,82 @@ fn action_schema() -> Value {
     })
 }
 
-pub struct OllamaBrain {
+fn png_data_url(png: &[u8]) -> String {
+    let image = base64::engine::general_purpose::STANDARD.encode(png);
+    format!("data:image/png;base64,{image}")
+}
+
+/// OpenAI-style chat body for one screen-agent action (OpenRouter).
+fn openrouter_action_body(s: &ModelSettings, user: &str, image_url: &str) -> Value {
+    json!({
+        "model": s.name,
+        "temperature": 0,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "screen_action",
+                "schema": action_schema()
+            }
+        },
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": [
+                {"type": "text", "text": user},
+                {"type": "image_url", "image_url": {"url": image_url}}
+            ]}
+        ]
+    })
+}
+
+fn openrouter_describe_body(s: &ModelSettings, image_url: &str) -> Value {
+    json!({
+        "model": s.name,
+        "temperature": 0.2,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Describe what is on this computer screen in two or three short sentences: which app or page is open and what it shows."
+                },
+                {"type": "image_url", "image_url": {"url": image_url}}
+            ]
+        }]
+    })
+}
+
+fn openrouter_decide(s: &ModelSettings, user: &str, image_url: &str) -> Result<String, String> {
+    let body = openrouter_action_body(s, user, image_url);
+    match model::openrouter_chat(s, body.clone(), Duration::from_secs(180)) {
+        Ok(text) => Ok(text),
+        Err(e) if needs_format_fallback(&e) => {
+            let mut plain = body;
+            if let Some(obj) = plain.as_object_mut() {
+                obj.remove("response_format");
+            }
+            model::openrouter_chat(s, plain, Duration::from_secs(180))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn needs_format_fallback(error: &str) -> bool {
+    let err = error.to_lowercase();
+    [
+        "response_format",
+        "json_schema",
+        "structured output",
+        "structured_output",
+    ]
+    .iter()
+    .any(|needle| err.contains(needle))
+}
+
+pub struct ModelBrain {
     pub settings: ModelSettings,
 }
 
-impl Brain for OllamaBrain {
+impl Brain for ModelBrain {
     fn decide(&self, task: &str, history: &[String], frame: &Frame) -> Result<String, String> {
         let s = &self.settings;
         let steps = if history.is_empty() {
@@ -338,49 +451,72 @@ impl Brain for OllamaBrain {
             "Task: {task}\nScreenshot size: {}x{} pixels\nSteps already taken:\n{steps}\n\nWhat is the next action?",
             frame.img_w, frame.img_h
         );
-        let image = base64::engine::general_purpose::STANDARD.encode(&frame.png);
-        let body = json!({
-            "model": s.name,
-            "stream": false,
-            "keep_alive": -1,
-            // Must match the value used by "load model", or Ollama reloads the model.
-            "options": {"temperature": 0, "num_ctx": s.num_ctx},
-            // Forces the reply to be exactly one action in this shape, so it can't ramble or use another format.
-            "format": action_schema(),
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user, "images": [image]}
-            ]
-        });
-        let v: Value = model::post_json(s, "/api/chat", body, Duration::from_secs(180))?;
-        v["message"]["content"]
-            .as_str()
-            .map(|t| t.to_string())
-            .ok_or_else(|| "Ollama's reply had no message".to_string())
+        match s.provider {
+            Provider::Ollama => {
+                let image = base64::engine::general_purpose::STANDARD.encode(&frame.png);
+                let body = json!({
+                    "model": s.name,
+                    "stream": false,
+                    "keep_alive": -1,
+                    // Must match the value used by "load model", or Ollama reloads the model.
+                    "options": {"temperature": 0, "num_ctx": s.num_ctx},
+                    // Forces the reply to be exactly one action in this shape, so it can't ramble or use another format.
+                    "format": action_schema(),
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": user, "images": [image]}
+                    ]
+                });
+                let v: Value = model::post_json(s, "/api/chat", body, Duration::from_secs(180))?;
+                v["message"]["content"]
+                    .as_str()
+                    .map(|t| t.to_string())
+                    .ok_or_else(|| "Ollama's reply had no message".to_string())
+            }
+            Provider::OpenRouter => openrouter_decide(s, &user, &png_data_url(&frame.png)),
+        }
+    }
+}
+
+fn describe_frame(s: &ModelSettings, frame: &Frame) -> Result<String, String> {
+    match s.provider {
+        Provider::Ollama => {
+            let image = base64::engine::general_purpose::STANDARD.encode(&frame.png);
+            let body = json!({
+                "model": s.name,
+                "stream": false,
+                "keep_alive": -1,
+                "options": {"temperature": 0.2, "num_ctx": s.num_ctx},
+                "messages": [{
+                    "role": "user",
+                    "content": "Describe what is on this computer screen in two or three short sentences: which app or page is open and what it shows.",
+                    "images": [image]
+                }]
+            });
+            let v: Value = model::post_json(s, "/api/chat", body, Duration::from_secs(180))?;
+            v["message"]["content"]
+                .as_str()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| "The model gave no description".to_string())
+        }
+        Provider::OpenRouter => {
+            let body = openrouter_describe_body(s, &png_data_url(&frame.png));
+            let text = model::openrouter_chat(s, body, Duration::from_secs(180))?;
+            let text = text.trim();
+            if text.is_empty() {
+                Err("The model gave no description".into())
+            } else {
+                Ok(text.to_string())
+            }
+        }
     }
 }
 
 /// Takes a screenshot and asks the model to describe it in plain words.
 pub fn describe_screen(s: &ModelSettings) -> Result<String, String> {
     let frame = ScreenGrabber.capture()?;
-    let image = base64::engine::general_purpose::STANDARD.encode(&frame.png);
-    let body = json!({
-        "model": s.name,
-        "stream": false,
-        "keep_alive": -1,
-        "options": {"temperature": 0.2, "num_ctx": s.num_ctx},
-        "messages": [{
-            "role": "user",
-            "content": "Describe what is on this computer screen in two or three short sentences: which app or page is open and what it shows.",
-            "images": [image]
-        }]
-    });
-    let v: Value = model::post_json(s, "/api/chat", body, Duration::from_secs(180))?;
-    v["message"]["content"]
-        .as_str()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| "The model gave no description".to_string())
+    describe_frame(s, &frame)
 }
 
 #[cfg(test)]
@@ -419,24 +555,181 @@ mod tests {
     fn the_schema_only_allows_actions_the_parser_knows() {
         let schema = action_schema();
         for name in schema["properties"]["action"]["enum"].as_array().unwrap() {
-            let sample = json!({"action": name, "x": 1, "y": 2, "text": "t", "keys": "ctrl+l"}).to_string();
-            assert!(crate::agent::parse_step(&sample).is_ok(), "{name} should parse");
+            let sample =
+                json!({"action": name, "x": 1, "y": 2, "text": "t", "keys": "ctrl+l"}).to_string();
+            assert!(
+                crate::agent::parse_step(&sample).is_ok(),
+                "{name} should parse"
+            );
         }
     }
 
     #[test]
     fn combos_parse() {
-        assert_eq!(parse_combo("ctrl+shift+T").unwrap(), (vec![Named::Ctrl, Named::Shift], Named::Char('t')));
+        assert_eq!(
+            parse_combo("ctrl+shift+T").unwrap(),
+            (vec![Named::Ctrl, Named::Shift], Named::Char('t'))
+        );
         assert_eq!(parse_combo("Enter").unwrap(), (vec![], Named::Enter));
-        assert_eq!(parse_combo("win+d").unwrap(), (vec![Named::Meta], Named::Char('d')));
-        assert_eq!(parse_combo("win").unwrap(), (vec![], Named::Meta), "the Start key is a real key");
+        assert_eq!(
+            parse_combo("win+d").unwrap(),
+            (vec![Named::Meta], Named::Char('d'))
+        );
+        assert_eq!(
+            parse_combo("win").unwrap(),
+            (vec![], Named::Meta),
+            "the Start key is a real key"
+        );
         assert_eq!(parse_combo("super").unwrap(), (vec![], Named::Meta));
-        assert_eq!(parse_combo("alt + F4").unwrap(), (vec![Named::Alt], Named::F(4)));
+        assert_eq!(
+            parse_combo("alt + F4").unwrap(),
+            (vec![Named::Alt], Named::F(4))
+        );
         assert!(parse_combo("a+b").is_err(), "a is not a modifier");
         assert!(parse_combo("").is_err());
-        assert!(parse_combo("ctrl").is_err(), "a lone control key does nothing");
-        assert!(parse_combo("ctrl+shift").is_err(), "a modifier alone does nothing");
+        assert!(
+            parse_combo("ctrl").is_err(),
+            "a lone control key does nothing"
+        );
+        assert!(
+            parse_combo("ctrl+shift").is_err(),
+            "a modifier alone does nothing"
+        );
         assert!(parse_combo("ctrl+banana").is_err());
         assert!(parse_combo("f13").is_err());
+    }
+
+    use std::path::PathBuf;
+
+    /// One-shot fake OpenRouter: answers a single request and hands back what it received.
+    fn fake_server(status: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        crate::test_http::serve_one(status, body)
+    }
+
+    fn openrouter_settings(url: String) -> ModelSettings {
+        ModelSettings {
+            provider: Provider::OpenRouter,
+            name: "nvidia/nemotron-3.5-super-vl:free".into(),
+            url,
+            api_key: "test-key".into(),
+            sound: PathBuf::from("x"),
+            num_ctx: 8192,
+        }
+    }
+
+    #[test]
+    fn openrouter_bodies_send_image_and_action_schema() {
+        let s = openrouter_settings("https://openrouter.ai/api/v1".into());
+        let action = openrouter_action_body(&s, "Task: open notepad", "data:image/png;base64,AAAA");
+        assert_eq!(action["model"], "nvidia/nemotron-3.5-super-vl:free");
+        assert_eq!(action["response_format"]["type"], "json_schema");
+        assert_eq!(
+            action["response_format"]["json_schema"]["schema"]["properties"]["action"]["enum"][0],
+            "click"
+        );
+        let parts = action["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+
+        let describe = openrouter_describe_body(&s, "data:image/png;base64,BBBB");
+        assert_eq!(describe["model"], "nvidia/nemotron-3.5-super-vl:free");
+        assert_eq!(
+            describe["messages"][0]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,BBBB"
+        );
+        assert!(describe.get("response_format").is_none());
+    }
+
+    #[test]
+    fn openrouter_brain_decides_through_chat_completions() {
+        let (url, h) = fake_server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"{\"action\":\"wait\"}"}}]}"#,
+        );
+        let brain = ModelBrain {
+            settings: openrouter_settings(format!("{url}/api/v1")),
+        };
+        let frame = Frame {
+            png: vec![1, 2, 3],
+            img_w: 100,
+            img_h: 50,
+            screen_w: 200,
+            screen_h: 100,
+        };
+        let reply = brain.decide("open notepad", &[], &frame).unwrap();
+        assert_eq!(reply, r#"{"action":"wait"}"#);
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/v1/chat/completions"), "{req}");
+        assert!(
+            req.to_lowercase()
+                .contains("authorization: bearer test-key"),
+            "{req}"
+        );
+        assert!(req.contains("data:image/png;base64,"), "{req}");
+        let body = req.split("\r\n\r\n").nth(1).unwrap();
+        let v: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(v["model"], "nvidia/nemotron-3.5-super-vl:free");
+        assert_eq!(v["messages"][1]["content"][1]["type"], "image_url");
+        assert_eq!(v["response_format"]["type"], "json_schema");
+    }
+
+    #[test]
+    fn openrouter_retries_without_response_format_when_unsupported() {
+        let (url, h) = crate::test_http::serve(vec![
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"Provider does not support response_format"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"{\"action\":\"wait\"}"}}]}"#,
+            ),
+        ]);
+        let brain = ModelBrain {
+            settings: openrouter_settings(format!("{url}/api/v1")),
+        };
+        let frame = Frame {
+            png: vec![1, 2, 3],
+            img_w: 100,
+            img_h: 50,
+            screen_w: 200,
+            screen_h: 100,
+        };
+        let reply = brain.decide("open notepad", &[], &frame).unwrap();
+        assert_eq!(reply, r#"{"action":"wait"}"#);
+        let reqs = h.join().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let first: Value = serde_json::from_str(reqs[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let second: Value =
+            serde_json::from_str(reqs[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(first.get("response_format").is_some());
+        assert!(second.get("response_format").is_none());
+    }
+
+    #[test]
+    fn openrouter_describe_frame_reads_text() {
+        let (url, h) = fake_server(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"  A browser with a cat photo.  "}}]}"#,
+        );
+        let s = openrouter_settings(format!("{url}/api/v1"));
+        let frame = Frame {
+            png: vec![4, 5, 6],
+            img_w: 100,
+            img_h: 50,
+            screen_w: 200,
+            screen_h: 100,
+        };
+        assert_eq!(
+            describe_frame(&s, &frame).unwrap(),
+            "A browser with a cat photo."
+        );
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /api/v1/chat/completions"), "{req}");
+        let body = req.split("\r\n\r\n").nth(1).unwrap();
+        let v: Value = serde_json::from_str(body).unwrap();
+        assert!(v.get("response_format").is_none());
+        assert_eq!(v["messages"][0]["content"][1]["type"], "image_url");
     }
 }

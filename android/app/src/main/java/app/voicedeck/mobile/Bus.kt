@@ -22,7 +22,7 @@ data class UiState(
     val pairStatus: String = "",
     /** Hardware addresses reported by the PC, so the Connection field can show them. */
     val macs: String = "",
-    /** AI pass-through is on: after the wake phrase, anything said becomes a task. */
+    /** AI pass-through is on: after the wake word, anything said becomes a task. */
     val passthrough: Boolean = false,
     /** running, paused, done, failed, stopped, or empty when no agent task has run. */
     val agentStatus: String = "",

@@ -1,12 +1,10 @@
 //! Pairing by sound. The PC plays a short 56k-style modem call that carries its address,
-//! port, a one-time code and the token. The phone decodes it and saves the token, then
-//! redeems the code over the network so the PC can stop the sound and confirm.
-//!
-//! The token is in the sound, so a recording of the sound is as sensitive as the token.
-//! The PC only plays it when the user asks.
+//! port, a one-time code and a throwaway placeholder. The phone decodes it, redeems the code
+//! over the network, and gets its own token in the reply. The shared config token is never in
+//! the sound. The PC only plays it when the user asks.
 
 use crate::{config::Config, modem};
-use rand::Rng;
+use rand::{distributions::Alphanumeric, Rng};
 use std::{
     path::Path,
     process::Command,
@@ -293,9 +291,15 @@ fn confirm_chime() -> Vec<f32> {
 }
 
 /// Starts a new pairing window and returns the WAV to play: one 56k-style call, played once.
+/// The token field holds random bytes, not the shared token, so a recording is not a key.
 pub fn pairing_wav(cfg: &Config, state: &PairState, host: &str) -> Vec<u8> {
     let code = state.begin(CODE_TTL);
-    let payload = build_payload(cfg.port, &code, &cfg.token, host);
+    let placeholder: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(32)
+        .map(char::from)
+        .collect();
+    let payload = build_payload(cfg.port, &code, &placeholder, host);
     let burst = modem::encode(&payload, SAMPLE_RATE);
     let mut all = dial_up();
     all.extend_from_slice(&burst);
@@ -313,7 +317,7 @@ pub fn confirmation_wav() -> Vec<u8> {
     wav_bytes(&confirm_chime(), SAMPLE_RATE)
 }
 
-/// Makes a directory only this user can enter. The WAV inside carries the token.
+/// Makes a directory only this user can enter. The WAV inside carries a pairing code.
 #[cfg(unix)]
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -475,7 +479,15 @@ mod tests {
         assert_eq!(got[0], VERSION);
         assert_eq!(&got[1..3], &cfg.port.to_be_bytes());
         let token_len = got[8] as usize;
-        assert_eq!(&got[9..9 + token_len], cfg.token.as_bytes());
+        assert_eq!(
+            token_len, 32,
+            "the placeholder keeps the frame the same size"
+        );
+        assert_ne!(
+            &got[9..9 + token_len],
+            cfg.token.as_bytes(),
+            "the shared token is not in the sound"
+        );
         // One call, played once: the dial-up part is about 3.4 s and a 46-byte payload
         // is 110 symbols of 60 ms, so the whole sound is about 10.7 s.
         let secs = (wav.len() - 44) as f32 / 2.0 / SAMPLE_RATE as f32;

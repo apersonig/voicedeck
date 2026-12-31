@@ -31,6 +31,7 @@ class ListenService : Service() {
         const val ACTION_RELOAD = "app.voicedeck.mobile.RELOAD"
         const val ACTION_STOP = "app.voicedeck.mobile.STOP"
         const val ACTION_SEND = "app.voicedeck.mobile.SEND"
+        const val ACTION_TEXT = "app.voicedeck.mobile.TEXT"
         private const val EXTRA_TEXT = "text"
 
         fun start(ctx: Context) {
@@ -47,6 +48,13 @@ class ListenService : Service() {
         fun send(ctx: Context, text: String) {
             ctx.startService(
                 Intent(ctx, ListenService::class.java).setAction(ACTION_SEND).putExtra(EXTRA_TEXT, text),
+            )
+        }
+
+        /** Shares text or a link with the PC. The listening service must already be running. */
+        fun sendText(ctx: Context, text: String) {
+            ctx.startService(
+                Intent(ctx, ListenService::class.java).setAction(ACTION_TEXT).putExtra(EXTRA_TEXT, text),
             )
         }
 
@@ -98,6 +106,12 @@ class ListenService : Service() {
             ACTION_SEND -> {
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 if (text.isNotEmpty() && link?.send(text) != true) {
+                    Bus.update { it.copy(lastResult = "PC not connected") }
+                }
+            }
+            ACTION_TEXT -> {
+                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                if (text.isNotEmpty() && link?.sendInput(text) != true) {
                     Bus.update { it.copy(lastResult = "PC not connected") }
                 }
             }
@@ -171,6 +185,7 @@ class ListenService : Service() {
                 } else {
                     engine = VoiceEngine(dir, prefs.wake, prefs.phrases, engineCallback).also {
                         it.setPassthrough(prefs.passthrough)
+                        it.setFollowUp(prefs.followUp)
                         Bus.update { st -> st.copy(passthrough = prefs.passthrough) }
                         it.start()
                     }
@@ -332,6 +347,12 @@ class ListenService : Service() {
 
         override fun onUpdate(message: String) {
             Notifier.agent(this@ListenService, "Update available", "$message. Get the new phone app from the PC app's Updates tab.")
+        }
+
+        override fun onNotify(title: String, message: String) {
+            Bus.update { it.copy(lastResult = message) }
+            Notifier.reminder(this@ListenService, title.ifEmpty { "VoiceDeck" }, message)
+            vibrate(longArrayOf(0, 250, 150, 250, 150, 400))
         }
 
         override fun onNotice(message: String) {

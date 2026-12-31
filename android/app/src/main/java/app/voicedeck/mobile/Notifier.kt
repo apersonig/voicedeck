@@ -13,11 +13,13 @@ object Notifier {
     const val ALERT_ID = 2
     const val PROMPT_ID = 3
     const val AGENT_ID = 4
+    const val REMIND_ID = 5
 
     private const val CH_LISTEN = "listening"
     private const val CH_ALERT = "mic_alert"
     private const val CH_PROMPT = "prompt"
     private const val CH_AGENT = "agent"
+    private const val CH_REMIND = "reminders"
 
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -38,6 +40,11 @@ object Notifier {
         nm.createNotificationChannel(
             NotificationChannel(CH_AGENT, "Screen agent", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Approval requests and results from the screen agent"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_REMIND, "Timers and reminders", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Rings when a timer or reminder on the PC finishes"
             },
         )
     }
@@ -95,6 +102,20 @@ object Notifier {
             .setAutoCancel(true)
             .build()
         ctx.getSystemService(NotificationManager::class.java).notify(AGENT_ID, n)
+    }
+
+    fun reminder(ctx: Context, title: String, text: String) {
+        val n = NotificationCompat.Builder(ctx, CH_REMIND)
+            .setSmallIcon(R.drawable.ic_stat_mic)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(ctx))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .build()
+        ctx.getSystemService(NotificationManager::class.java).notify(REMIND_ID, n)
     }
 
     /** Android 14+ does not allow a microphone service to start by itself, so ask for one tap. */

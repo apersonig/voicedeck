@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, io, path::PathBuf};
 /// A phrase you define: say the prompt, get the response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct CustomCommand {
-    /// What you say after the wake phrase.
+    /// What you say after the wake word.
     pub prompt: String,
     /// What happens. Plain text is spoken. A path to an audio file plays it.
     /// "do: lights off, volume thirty" runs those commands. "agent: open spotify" runs a screen-agent task.
@@ -30,12 +30,28 @@ pub struct Config {
     pub model: String,
     #[serde(default = "default_ollama_url")]
     pub ollama_url: String,
+    /// AI provider for the screen agent and "describe screen": "ollama" or "openrouter".
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    /// OpenRouter model ID. It must accept images. The default is a free vision model.
+    #[serde(default = "default_openrouter_model")]
+    pub openrouter_model: String,
+    /// OpenRouter API key. Stored in config.json on this PC only.
+    #[serde(default)]
+    pub openrouter_api_key: String,
+    /// OpenRouter API base address.
+    #[serde(default = "default_openrouter_url")]
+    pub openrouter_url: String,
     /// Played through the PC speakers when the model has finished loading.
     #[serde(default = "default_ready_sound")]
     pub ready_sound: String,
     /// Smart Life / Tuya lights. A local key needs no cloud project; the cloud keys are optional.
     #[serde(default)]
     pub lights: crate::lights::LightsConfig,
+    /// Time routines: `"08:00 mon-fri"` -> a command or a `do:` chain. The key `connect` runs
+    /// when a phone connects.
+    #[serde(default)]
+    pub routines: BTreeMap<String, String>,
     /// Optional program that speaks for "kill <name>". It receives the text in the VOICEDECK_TTS
     /// environment variable and on standard input, and must finish when the speech has played.
     /// Empty = the built-in system voice.
@@ -102,6 +118,18 @@ fn default_ollama_url() -> String {
     "http://127.0.0.1:11434".into()
 }
 
+fn default_ai_provider() -> String {
+    "ollama".into()
+}
+
+fn default_openrouter_model() -> String {
+    "nvidia/nemotron-3.5-super-vl:free".into()
+}
+
+fn default_openrouter_url() -> String {
+    "https://openrouter.ai/api/v1".into()
+}
+
 fn default_ready_sound() -> String {
     dirs::document_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -127,8 +155,13 @@ impl Config {
             apps: default_apps(),
             model: default_model(),
             ollama_url: default_ollama_url(),
+            ai_provider: default_ai_provider(),
+            openrouter_model: default_openrouter_model(),
+            openrouter_api_key: String::new(),
+            openrouter_url: default_openrouter_url(),
             ready_sound: default_ready_sound(),
             lights: Default::default(),
+            routines: BTreeMap::new(),
             custom: vec![],
             speak_replies: true,
             check_updates: true,
@@ -148,7 +181,8 @@ impl Config {
     /// Builds a new config from what the settings screen sent, keeping the secret token if the
     /// screen did not send one, and refusing values that would break the app.
     pub fn from_settings(json: serde_json::Value, old: &Config) -> Result<Config, String> {
-        let mut new: Config = serde_json::from_value(json).map_err(|e| format!("Invalid settings: {e}"))?;
+        let mut new: Config =
+            serde_json::from_value(json).map_err(|e| format!("Invalid settings: {e}"))?;
         if new.token.trim().is_empty() {
             new.token = if old.token.trim().is_empty() {
                 new_token()
@@ -166,7 +200,9 @@ impl Config {
             return Err("Port must be 1024 or higher.".into());
         }
         if new.bind.trim().is_empty() {
-            return Err("Listen address must not be empty. Use 0.0.0.0 to accept any network.".into());
+            return Err(
+                "Listen address must not be empty. Use 0.0.0.0 to accept any network.".into(),
+            );
         }
         if new.agent_max_steps == 0 || new.agent_max_steps > 100 {
             return Err("Agent step limit must be between 1 and 100.".into());
@@ -174,15 +210,60 @@ impl Config {
         if new.num_ctx < 2048 {
             return Err("Context size must be at least 2048.".into());
         }
-        new.custom.retain(|c| !c.prompt.trim().is_empty() && !c.response.trim().is_empty());
+        new.ai_provider = new.ai_provider.trim().to_lowercase();
+        if !matches!(new.ai_provider.as_str(), "ollama" | "openrouter") {
+            return Err("AI provider must be ollama or openrouter.".into());
+        }
+        new.openrouter_api_key = new.openrouter_api_key.trim().to_string();
+        new.openrouter_model = new.openrouter_model.trim().to_string();
+        if new.openrouter_model.is_empty() {
+            return Err(
+                "Add an OpenRouter model name, for example nvidia/nemotron-3.5-super-vl:free."
+                    .into(),
+            );
+        }
+        new.openrouter_url = new.openrouter_url.trim().trim_end_matches('/').to_string();
+        if new.openrouter_url.is_empty() {
+            return Err("OpenRouter address must not be empty.".into());
+        }
+        if !new.openrouter_url.starts_with("http://") && !new.openrouter_url.starts_with("https://")
+        {
+            return Err("OpenRouter address must start with http:// or https://.".into());
+        }
+        new.custom
+            .retain(|c| !c.prompt.trim().is_empty() && !c.response.trim().is_empty());
+        new.routines
+            .retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
+        for (key, action) in &new.routines {
+            let schedule = crate::routines::Schedule::parse(key)
+                .map_err(|e| format!("Routine \"{key}\": {e}"))?;
+            if schedule.is_none()
+                && !key.trim().eq_ignore_ascii_case("connect")
+                && !key.trim().eq_ignore_ascii_case("unlock")
+            {
+                return Err(format!(
+                    "Routine \"{key}\" is not a time, connect or unlock."
+                ));
+            }
+            if action.trim().is_empty() {
+                return Err(format!("Routine \"{key}\" has no command."));
+            }
+        }
         let mut seen = Vec::new();
         for c in &new.custom {
             let p = crate::commands::normalize(&c.prompt);
             if p.is_empty() {
                 return Err(format!("\"{}\" has no words in it.", c.prompt));
             }
-            if crate::commands::is_builtin(&p) || p == "agent" || p == "kill" {
-                return Err(format!("\"{}\" is already a built-in command. Pick another phrase.", c.prompt));
+            if crate::commands::is_builtin(&p)
+                || crate::commands::is_generated(&p, &new)
+                || p == "agent"
+                || p == "kill"
+            {
+                return Err(format!(
+                    "\"{}\" is already a built-in command. Pick another phrase.",
+                    c.prompt
+                ));
             }
             if crate::commands::is_phone_local(&p) {
                 return Err(format!(
@@ -191,14 +272,27 @@ impl Config {
                 ));
             }
             if p.starts_with("kill ") || p.starts_with("agent ") || p.starts_with("open ") {
-                return Err(format!("\"{}\" starts with a word that is reserved (kill, agent, open).", c.prompt));
+                return Err(format!(
+                    "\"{}\" starts with a word that is reserved (kill, agent, open).",
+                    c.prompt
+                ));
             }
             if seen.contains(&p) {
                 return Err(format!("\"{}\" is listed twice.", c.prompt));
             }
             seen.push(p);
         }
-        new.apps.retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
+        new.apps
+            .retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
+        new.lights
+            .names
+            .retain(|k, v| !crate::commands::normalize(k).is_empty() && !v.trim().is_empty());
+        new.lights
+            .local_keys
+            .retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
+        new.lights
+            .local_ips
+            .retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty());
         Ok(new)
     }
 
@@ -311,7 +405,47 @@ mod tests {
         let cfg: Config = serde_json::from_str(old).unwrap();
         assert_eq!(cfg.model, "qwen2.5vl:7b");
         assert!(cfg.ready_sound.ends_with("model.mp3"));
-        assert_eq!((cfg.num_ctx, cfg.agent_max_steps, cfg.agent_confirm_start), (8192, 15, true));
+        assert_eq!(
+            (cfg.num_ctx, cfg.agent_max_steps, cfg.agent_confirm_start),
+            (8192, 15, true)
+        );
+        assert_eq!(cfg.ai_provider, "ollama");
+        assert_eq!(cfg.openrouter_model, "nvidia/nemotron-3.5-super-vl:free");
+        assert_eq!(cfg.openrouter_url, "https://openrouter.ai/api/v1");
+        assert!(cfg.openrouter_api_key.is_empty());
+    }
+
+    #[test]
+    fn provider_settings_are_trimmed_and_checked() {
+        let old = Config::generate();
+        let mut json = serde_json::to_value(&old).unwrap();
+        json["ai_provider"] = " OpenRouter ".into();
+        json["openrouter_api_key"] = "  sk-or-test  \n".into();
+        json["openrouter_model"] = "  nvidia/nemotron-3.5-super-vl:free ".into();
+        json["openrouter_url"] = " https://openrouter.ai/api/v1/ ".into();
+        let new = Config::from_settings(json, &old).unwrap();
+        assert_eq!(new.ai_provider, "openrouter");
+        assert_eq!(new.openrouter_api_key, "sk-or-test");
+        assert_eq!(new.openrouter_model, "nvidia/nemotron-3.5-super-vl:free");
+        assert_eq!(new.openrouter_url, "https://openrouter.ai/api/v1");
+
+        // The key can be added later; saving the provider choice first is allowed.
+        let mut no_key = serde_json::to_value(&old).unwrap();
+        no_key["ai_provider"] = "openrouter".into();
+        no_key["openrouter_api_key"] = "".into();
+        assert!(Config::from_settings(no_key, &old).is_ok());
+
+        let mut bad_provider = serde_json::to_value(&old).unwrap();
+        bad_provider["ai_provider"] = "cloud".into();
+        assert!(Config::from_settings(bad_provider, &old).is_err());
+
+        let mut blank_model = serde_json::to_value(&old).unwrap();
+        blank_model["openrouter_model"] = "  ".into();
+        assert!(Config::from_settings(blank_model, &old).is_err());
+
+        let mut bad_url = serde_json::to_value(&old).unwrap();
+        bad_url["openrouter_url"] = "ftp://example.com".into();
+        assert!(Config::from_settings(bad_url, &old).is_err());
     }
 
     #[test]
@@ -321,7 +455,10 @@ mod tests {
         json["token"] = "".into();
         json["agent_max_steps"] = 20.into();
         let new = Config::from_settings(json.clone(), &old).unwrap();
-        assert_eq!((new.token.as_str(), new.agent_max_steps), (old.token.as_str(), 20));
+        assert_eq!(
+            (new.token.as_str(), new.agent_max_steps),
+            (old.token.as_str(), 20)
+        );
 
         let mut long_token = serde_json::to_value(&old).unwrap();
         long_token["token"] = "x".repeat(crate::pairing::MAX_TOKEN + 1).into();
@@ -335,14 +472,44 @@ mod tests {
         assert!(Config::from_settings(serde_json::json!({"port": "x"}), &old).is_err());
         let mut blank = serde_json::to_value(&old).unwrap();
         blank["bind"] = "  ".into();
-        assert!(Config::from_settings(blank, &old).is_err(), "blank listen address");
+        assert!(
+            Config::from_settings(blank, &old).is_err(),
+            "blank listen address"
+        );
 
         // Saving settings for a file that somehow has no token must create one.
         let mut tokenless = Config::generate();
         tokenless.token.clear();
         let mut empty = serde_json::to_value(&tokenless).unwrap();
         empty["token"] = "".into();
-        assert_eq!(Config::from_settings(empty, &tokenless).unwrap().token.len(), 32);
+        assert_eq!(
+            Config::from_settings(empty, &tokenless)
+                .unwrap()
+                .token
+                .len(),
+            32
+        );
+    }
+
+    #[test]
+    fn routines_are_validated() {
+        let old = Config::generate();
+        let with = |key: &str, action: &str| {
+            let mut json = serde_json::to_value(&old).unwrap();
+            json["routines"] = serde_json::json!({ key: action });
+            Config::from_settings(json, &old)
+        };
+        assert!(with("08:00 weekdays", "do: lights warm").is_ok());
+        assert!(with("connect", "say: Phone connected").is_ok());
+        assert!(with("unlock", "do: say: Welcome back").is_ok());
+        assert!(with("25:00", "pause").is_err());
+        assert!(with("08:00 someday", "pause").is_err());
+        assert_eq!(
+            with("08:00", "").unwrap().routines.len(),
+            0,
+            "blank rows are dropped"
+        );
+        assert!(with("sometime", "pause").is_err());
     }
 
     #[test]
@@ -353,12 +520,19 @@ mod tests {
             json["custom"] = serde_json::json!([{"prompt": p, "response": r}]);
             Config::from_settings(json, &old)
         };
-        assert_eq!(with("good morning", "Good morning").unwrap().custom.len(), 1);
+        assert_eq!(
+            with("good morning", "Good morning").unwrap().custom.len(),
+            1
+        );
         assert!(with("pause", "x").is_err(), "built-in");
         assert!(with("Kill Bob", "x").is_err(), "reserved start");
         assert!(with("wake computer", "x").is_err(), "handled by the phone");
         assert!(with("ai mode on", "x").is_err(), "handled by the phone");
-        assert_eq!(with("  ", "x").unwrap().custom.len(), 0, "blank rows are dropped");
+        assert_eq!(
+            with("  ", "x").unwrap().custom.len(),
+            0,
+            "blank rows are dropped"
+        );
         assert_eq!(with("hello", "").unwrap().custom.len(), 0);
     }
 
@@ -382,7 +556,10 @@ mod tests {
         cfg.save_to(&path).unwrap();
         let loaded = Config::load_or_create_at(&path).unwrap();
         assert_eq!(loaded.token.len(), 32);
-        assert_eq!(Config::load_or_create_at(&path).unwrap().token, loaded.token);
+        assert_eq!(
+            Config::load_or_create_at(&path).unwrap().token,
+            loaded.token
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -397,7 +574,11 @@ mod tests {
         let backups: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("config.json.bad-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.json.bad-")
+            })
             .collect();
         assert_eq!(backups.len(), 1, "the broken file is kept for the user");
         assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), "{ not json");
@@ -415,7 +596,10 @@ mod tests {
         a.save_to(&path).unwrap();
         let b = Config::load_or_create_at(&path).unwrap();
         assert_eq!((b.port, b.token), (9000, a.token.clone()));
-        assert!(!path.with_extension("json.tmp").exists(), "temporary file is cleaned up");
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "temporary file is cleaned up"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -33,6 +33,9 @@ pub struct LightsConfig {
     /// Optional fixed addresses: device ID -> IP. Usually the light is found by broadcast.
     #[serde(default)]
     pub local_ips: BTreeMap<String, String>,
+    /// Spoken names: name -> device ID, so "desk light on" can change one bulb.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
 }
 
 impl Default for LightsConfig {
@@ -44,6 +47,7 @@ impl Default for LightsConfig {
             devices: vec![],
             local_keys: BTreeMap::new(),
             local_ips: BTreeMap::new(),
+            names: BTreeMap::new(),
         }
     }
 }
@@ -57,7 +61,13 @@ impl LightsConfig {
     /// Every light, from the cloud list, the local keys and the local addresses, without duplicates.
     pub fn device_ids(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for id in self.devices.iter().chain(self.local_keys.keys()).chain(self.local_ips.keys()) {
+        for id in self
+            .devices
+            .iter()
+            .chain(self.local_keys.keys())
+            .chain(self.local_ips.keys())
+            .chain(self.names.values())
+        {
             let id = id.trim();
             if !id.is_empty() && !out.iter().any(|seen| seen == id) {
                 out.push(id.to_string());
@@ -92,6 +102,8 @@ pub enum LightCmd {
     Colour(u16),
     /// White light: 0 = warmest, 100 = coolest.
     White(u8),
+    /// Exact brightness: 0 = dimmest, 100 = brightest.
+    Brightness(u8),
 }
 
 /// Named colours the phone can ask for.
@@ -126,7 +138,11 @@ pub struct DeviceInfo {
 pub fn parse_device(id: &str, v: &Value) -> DeviceInfo {
     DeviceInfo {
         id: id.to_string(),
-        name: v["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(id).to_string(),
+        name: v["name"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(id)
+            .to_string(),
         online: v["online"].as_bool().unwrap_or(false),
         local: false,
         error: None,
@@ -136,16 +152,26 @@ pub fn parse_device(id: &str, v: &Value) -> DeviceInfo {
 type HmacSha256 = Hmac<Sha256>;
 
 /// Tuya request signature: HMAC-SHA256(client_id + token + t + stringToSign), upper-case hex.
-pub fn sign(secret: &str, client_id: &str, token: &str, t: &str, method: &str, path: &str, body: &str) -> String {
+pub fn sign(
+    secret: &str,
+    client_id: &str,
+    token: &str,
+    t: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> String {
     let body_hash = hex::encode(Sha256::digest(body.as_bytes()));
     let string_to_sign = format!("{method}\n{body_hash}\n\n{path}");
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
     mac.update(format!("{client_id}{token}{t}{string_to_sign}").as_bytes());
     hex::encode(mac.finalize().into_bytes()).to_uppercase()
 }
 
 /// Brightness data points differ between bulbs: (code, minimum, maximum).
-const BRIGHTNESS: [(&str, i64, i64); 2] = [("bright_value_v2", 10, 1000), ("bright_value", 25, 255)];
+const BRIGHTNESS: [(&str, i64, i64); 2] =
+    [("bright_value_v2", 10, 1000), ("bright_value", 25, 255)];
 const SWITCHES: [&str; 3] = ["switch_led", "switch_1", "switch"];
 
 /// New brightness after a step of 20 % of the range, kept inside the bulb's limits.
@@ -177,29 +203,52 @@ pub struct Lights {
 
 impl Lights {
     pub fn new(cfg: LightsConfig) -> Self {
-        Lights { cfg, token: Mutex::new(None), local: Mutex::new(HashMap::new()) }
+        Lights {
+            cfg,
+            token: Mutex::new(None),
+            local: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn run(&self, cmd: LightCmd) -> Result<String, String> {
+        self.run_ids(self.cfg.device_ids(), cmd)
+    }
+
+    /// Changes one light by its spoken name. Names are matched without case.
+    pub fn run_named(&self, name: &str, cmd: LightCmd) -> Result<String, String> {
+        let id = self
+            .cfg
+            .names
+            .iter()
+            .find(|(spoken, _)| spoken.eq_ignore_ascii_case(name.trim()))
+            .map(|(_, id)| id.clone())
+            .ok_or_else(|| {
+                format!("There is no light named \"{name}\". Add it in Settings, Lights.")
+            })?;
+        self.run_ids(vec![id], cmd)
+    }
+
+    fn run_ids(&self, ids: Vec<String>, cmd: LightCmd) -> Result<String, String> {
         if !self.cfg.configured() {
             return Err("Lights aren't set up. Add a local key, or your Tuya keys and device IDs, in Settings (see the README).".into());
         }
         let mut failures = Vec::new();
-        for id in &self.cfg.device_ids() {
+        for id in &ids {
             if let Err(e) = self.run_one(id, cmd) {
                 failures.push(format!("{id}: {e}"));
             }
         }
         if failures.is_empty() {
-            Ok(match cmd {
-                LightCmd::On => "Lights on",
-                LightCmd::Off => "Lights off",
-                LightCmd::Brighter => "Lights brighter",
-                LightCmd::Dimmer => "Lights dimmer",
-                LightCmd::Colour(_) => "Lights colour changed",
-                LightCmd::White(_) => "Lights white",
-            }
-            .into())
+            let message = match cmd {
+                LightCmd::On => "Lights on".to_string(),
+                LightCmd::Off => "Lights off".to_string(),
+                LightCmd::Brighter => "Lights brighter".to_string(),
+                LightCmd::Dimmer => "Lights dimmer".to_string(),
+                LightCmd::Colour(_) => "Lights colour changed".to_string(),
+                LightCmd::White(_) => "Lights white".to_string(),
+                LightCmd::Brightness(n) => format!("Lights {n} percent"),
+            };
+            Ok(message)
         } else {
             Err(failures.join("; "))
         }
@@ -279,10 +328,10 @@ impl Lights {
             cached,
             Duration::from_secs(3),
         )?;
-        self.local
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), (session.ip().to_string(), session.version()));
+        self.local.lock().unwrap().insert(
+            id.to_string(),
+            (session.ip().to_string(), session.version()),
+        );
         Ok(session)
     }
 
@@ -345,11 +394,21 @@ impl Lights {
                     list.push(json!({"code": "work_mode", "value": "colour"}));
                 }
                 if find("colour_data_v2").is_some() {
-                    let v = object("colour_data_v2").and_then(|o| o["v"].as_i64()).unwrap_or(1000).max(100);
-                    list.push(json!({"code": "colour_data_v2", "value": {"h": hue, "s": 1000, "v": v}}));
+                    let v = object("colour_data_v2")
+                        .and_then(|o| o["v"].as_i64())
+                        .unwrap_or(1000)
+                        .max(100);
+                    list.push(
+                        json!({"code": "colour_data_v2", "value": {"h": hue, "s": 1000, "v": v}}),
+                    );
                 } else if find("colour_data").is_some() {
-                    let v = object("colour_data").and_then(|o| o["v"].as_i64()).unwrap_or(255).max(25);
-                    list.push(json!({"code": "colour_data", "value": {"h": hue, "s": 255, "v": v}}));
+                    let v = object("colour_data")
+                        .and_then(|o| o["v"].as_i64())
+                        .unwrap_or(255)
+                        .max(25);
+                    list.push(
+                        json!({"code": "colour_data", "value": {"h": hue, "s": 255, "v": v}}),
+                    );
                 } else {
                     return Err("this device cannot show colours".into());
                 }
@@ -381,12 +440,26 @@ impl Lights {
                     .iter()
                     .find(|(c, _, _)| find(c).is_some())
                     .ok_or("this device can't be dimmed")?;
-                let current = find(code).and_then(|i| i["value"].as_i64()).unwrap_or(*max / 2);
+                let current = find(code)
+                    .and_then(|i| i["value"].as_i64())
+                    .unwrap_or(*max / 2);
                 json!([{"code": code, "value": step_brightness(current, *min, *max, cmd == LightCmd::Brighter)}])
             }
+            LightCmd::Brightness(percent) => {
+                let (code, min, max) = BRIGHTNESS
+                    .iter()
+                    .find(|(c, _, _)| find(c).is_some())
+                    .ok_or("this device can't be dimmed")?;
+                let value = min + (max - min) * percent.min(100) as i64 / 100;
+                json!([{"code": code, "value": value}])
+            }
         };
-        self.call("POST", &format!("/v1.0/devices/{id}/commands"), &json!({"commands": commands}).to_string())
-            .map(|_| ())
+        self.call(
+            "POST",
+            &format!("/v1.0/devices/{id}/commands"),
+            &json!({"commands": commands}).to_string(),
+        )
+        .map(|_| ())
     }
 
     fn token(&self) -> Result<String, String> {
@@ -397,8 +470,14 @@ impl Lights {
             }
         }
         let result = self.request("GET", "/v1.0/token?grant_type=1", "", "")?;
-        let t = result["access_token"].as_str().ok_or("Tuya sent no access token")?.to_string();
-        let secs = result["expire_time"].as_u64().unwrap_or(7200).saturating_sub(120);
+        let t = result["access_token"]
+            .as_str()
+            .ok_or("Tuya sent no access token")?
+            .to_string();
+        let secs = result["expire_time"]
+            .as_u64()
+            .unwrap_or(7200)
+            .saturating_sub(120);
         *guard = Some((t.clone(), Instant::now() + Duration::from_secs(secs)));
         Ok(t)
     }
@@ -409,8 +488,20 @@ impl Lights {
     }
 
     fn request(&self, method: &str, path: &str, body: &str, token: &str) -> Result<Value, String> {
-        let t = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis().to_string();
-        let sig = sign(&self.cfg.access_secret, &self.cfg.access_id, token, &t, method, path, body);
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis()
+            .to_string();
+        let sig = sign(
+            &self.cfg.access_secret,
+            &self.cfg.access_id,
+            token,
+            &t,
+            method,
+            path,
+            body,
+        );
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
@@ -419,7 +510,11 @@ impl Lights {
         let url = format!("{}{path}", self.cfg.base_url());
         let mut resp = if method == "GET" {
             let mut r = agent.get(&url);
-            r = r.header("client_id", &self.cfg.access_id).header("sign", &sig).header("t", &t).header("sign_method", "HMAC-SHA256");
+            r = r
+                .header("client_id", &self.cfg.access_id)
+                .header("sign", &sig)
+                .header("t", &t)
+                .header("sign_method", "HMAC-SHA256");
             if !token.is_empty() {
                 r = r.header("access_token", token);
             }
@@ -438,7 +533,10 @@ impl Lights {
             r.send(body)
         }
         .map_err(|e| format!("Could not reach Tuya: {e}"))?;
-        let v: Value = resp.body_mut().read_json().map_err(|e| format!("Unreadable answer from Tuya: {e}"))?;
+        let v: Value = resp
+            .body_mut()
+            .read_json()
+            .map_err(|e| format!("Unreadable answer from Tuya: {e}"))?;
         if v["success"].as_bool() == Some(true) {
             Ok(v["result"].clone())
         } else {
@@ -457,11 +555,32 @@ mod tests {
     #[test]
     fn signature_matches_reference() {
         // Reference value computed independently with Python's hmac/hashlib.
-        let s = sign("secret", "id", "token", "t", "GET", "/v1.0/token?grant_type=1", "");
+        let s = sign(
+            "secret",
+            "id",
+            "token",
+            "t",
+            "GET",
+            "/v1.0/token?grant_type=1",
+            "",
+        );
         assert_eq!(s.len(), 64);
-        assert!(s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
-        let no_token = sign("secret", "id", "", "t", "GET", "/v1.0/token?grant_type=1", "");
-        assert_eq!(no_token, "A6CA8C3E8151E207E43F0CD75D312791E312D5F24E142815B795445E6F961DCE");
+        assert!(s
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+        let no_token = sign(
+            "secret",
+            "id",
+            "",
+            "t",
+            "GET",
+            "/v1.0/token?grant_type=1",
+            "",
+        );
+        assert_eq!(
+            no_token,
+            "A6CA8C3E8151E207E43F0CD75D312791E312D5F24E142815B795445E6F961DCE"
+        );
         assert_ne!(s, no_token);
     }
 
@@ -484,7 +603,13 @@ mod tests {
         let v: Value = serde_json::from_str(r#"{"name":"3Stone bulb","online":true}"#).unwrap();
         assert_eq!(
             parse_device("abc", &v),
-            DeviceInfo { id: "abc".into(), name: "3Stone bulb".into(), online: true, local: false, error: None }
+            DeviceInfo {
+                id: "abc".into(),
+                name: "3Stone bulb".into(),
+                online: true,
+                local: false,
+                error: None
+            }
         );
         let v: Value = serde_json::from_str(r#"{"online":false}"#).unwrap();
         let d = parse_device("abc", &v);
@@ -510,7 +635,11 @@ mod tests {
         assert_eq!(c.device_ids(), vec!["abc"]);
         c.devices.push("abc".into());
         c.devices.push("other".into());
-        assert_eq!(c.device_ids(), vec!["abc", "other"], "the list keeps the order and has no duplicates");
+        assert_eq!(
+            c.device_ids(),
+            vec!["abc", "other"],
+            "the list keeps the order and has no duplicates"
+        );
         assert!(!c.cloud_ready());
         c.access_id = "id".into();
         c.access_secret = "secret".into();

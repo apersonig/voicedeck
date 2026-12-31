@@ -6,12 +6,17 @@
 //! desktop -> phone  {"type":"result","id":7,"ok":true,"message":"Play/pause"}
 //!
 //! desktop -> phone  {"type":"agent","status":"running|paused|done|failed|stopped","message":"..."}  (pushed any time)
+//! desktop -> phone  {"type":"notify","title":"Timer","message":"10 minute timer"}  (pushed any time)
+//! phone -> desktop  {"type":"input","id":8,"text":"..."}   types text into the active window
 //!
 //! Pairing (first frame instead of hello, only while a pairing code is pending):
 //! phone -> desktop  {"type":"pair","code":"<10 hex>","device":"pixel"}
-//! desktop -> phone  {"type":"paired","token":"...","os":"windows"}  or  {"type":"error",...}
+//! desktop -> phone  {"type":"paired","token":"<this phone's token>","os":"windows"}  or  {"type":"error",...}
 
-use crate::{actions::Executor, commands, config::Config, hub::Hub, pairing::PairState};
+use crate::{
+    actions::Executor, commands, config::Config, devices::Phones, hub::Hub, pairing::PairState,
+    Action,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -48,12 +53,19 @@ pub async fn serve(
     exec: Arc<dyn Executor>,
     pair: Arc<PairState>,
     hub: Arc<Hub>,
+    phones: Arc<Phones>,
 ) -> std::io::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
-        let (cfg, exec, pair, hub) = (cfg.clone(), exec.clone(), pair.clone(), hub.clone());
+        let (cfg, exec, pair, hub, phones) = (
+            cfg.clone(),
+            exec.clone(),
+            pair.clone(),
+            hub.clone(),
+            phones.clone(),
+        );
         tokio::spawn(async move {
-            let _ = handle(stream, cfg, exec, pair, hub).await;
+            let _ = handle(stream, cfg, exec, pair, hub, phones).await;
         });
     }
 }
@@ -64,20 +76,28 @@ async fn handle(
     exec: Arc<dyn Executor>,
     pair: Arc<PairState>,
     hub: Arc<Hub>,
+    phones: Arc<Phones>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut ws = accept_async(stream).await?;
 
-    let first = timeout(Duration::from_secs(5), ws.next()).await.ok().flatten();
+    let first = timeout(Duration::from_secs(5), ws.next())
+        .await
+        .ok()
+        .flatten();
     let first: Option<Value> = match first {
         Some(Ok(Message::Text(t))) => serde_json::from_str(t.as_str()).ok(),
         _ => None,
     };
 
-    // Pairing: swap a valid one-time code for the token, then hang up.
+    // Pairing: swap a valid one-time code for a token that belongs to this phone, then hang up.
+    // The shared token in the config is never sent over the sound or the network here.
     if let Some(v) = first.as_ref().filter(|v| v["type"] == "pair") {
         let ok = v["code"].as_str().map(|c| pair.redeem(c)).unwrap_or(false);
         let reply = if ok {
-            json!({"type":"paired","token":cfg.token,"os":os_name()})
+            let device = v["device"].as_str().unwrap_or("Phone");
+            let device_id = v["device_id"].as_str().unwrap_or("");
+            let (_, token) = phones.add(device_id, device);
+            json!({"type":"paired","token":token,"os":os_name()})
         } else {
             tokio::time::sleep(Duration::from_secs(1)).await; // slow down guessing
             json!({"type":"error","message":"bad or expired pairing code"})
@@ -87,23 +107,44 @@ async fn handle(
         return Ok(());
     }
 
+    // The shared token is for manual setup. A phone that paired by sound uses its own token.
     let authed = first
         .as_ref()
         .filter(|v| v["type"] == "hello")
-        .and_then(|v| v["token"].as_str().map(|s| token_matches(s, &cfg.token)))
+        .and_then(|v| v["token"].as_str())
+        .map(|s| token_matches(s, &cfg.token) || phones.authorize(s).is_some())
         .unwrap_or(false);
     if !authed {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        ws.send(Message::text(json!({"type":"error","message":"unauthorized"}).to_string()))
-            .await?;
+        ws.send(Message::text(
+            json!({"type":"error","message":"unauthorized"}).to_string(),
+        ))
+        .await?;
         ws.close(None).await?;
         return Ok(());
     }
 
     // Hardware addresses let the phone wake this PC later (Wake-on-LAN). Looked up once, then cached.
-    let macs = tokio::task::spawn_blocking(crate::net::mac_addresses).await.unwrap_or_default();
-    let welcome = json!({"type":"welcome","os":os_name(),"phrases":commands::phrases(&cfg),"macs":macs});
+    let macs = tokio::task::spawn_blocking(crate::net::mac_addresses)
+        .await
+        .unwrap_or_default();
+    let welcome =
+        json!({"type":"welcome","os":os_name(),"phrases":commands::phrases(&cfg),"macs":macs});
     ws.send(Message::text(welcome.to_string())).await?;
+
+    // An optional "connect" routine runs once for each phone that connects.
+    if let Some(text) = cfg
+        .routines
+        .get("connect")
+        .filter(|t| !t.trim().is_empty())
+        .cloned()
+    {
+        let (exec, cfg) = (exec.clone(), cfg.clone());
+        tokio::spawn(async move {
+            let action = commands::parse(&text, &cfg).unwrap_or(Action::Custom(text));
+            let _ = tokio::task::spawn_blocking(move || exec.run(&action)).await;
+        });
+    }
 
     let mut events = hub.subscribe();
     loop {
@@ -130,23 +171,35 @@ async fn handle(
         let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
             continue;
         };
-        if v["type"] != "command" {
-            continue;
-        }
         let id = v["id"].clone();
-        let spoken = v["text"].as_str().unwrap_or("");
-        let reply = match commands::parse(spoken, &cfg) {
-            None => json!({"type":"result","id":id,"ok":false,"message":format!("Not a command: {spoken}")}),
-            Some(action) => {
-                let exec = exec.clone();
-                let outcome = tokio::task::spawn_blocking(move || exec.run(&action))
-                    .await
-                    .unwrap_or_else(|_| Err("action crashed".into()));
-                match outcome {
-                    Ok(m) => json!({"type":"result","id":id,"ok":true,"message":m}),
-                    Err(m) => json!({"type":"result","id":id,"ok":false,"message":m}),
+        let action = if v["type"] == "input" {
+            let text = v["text"].as_str().unwrap_or("");
+            if text.trim().is_empty() {
+                let reply = json!({"type":"result","id":id,"ok":false,"message":"There is no text to type."});
+                ws.send(Message::text(reply.to_string())).await?;
+                continue;
+            }
+            Action::Type(text.to_string())
+        } else if v["type"] == "command" {
+            let spoken = v["text"].as_str().unwrap_or("");
+            match commands::parse(spoken, &cfg) {
+                Some(action) => action,
+                None => {
+                    let reply = json!({"type":"result","id":id,"ok":false,"message":format!("Not a command: {spoken}")});
+                    ws.send(Message::text(reply.to_string())).await?;
+                    continue;
                 }
             }
+        } else {
+            continue;
+        };
+        let exec = exec.clone();
+        let outcome = tokio::task::spawn_blocking(move || exec.run(&action))
+            .await
+            .unwrap_or_else(|_| Err("action crashed".into()));
+        let reply = match outcome {
+            Ok(m) => json!({"type":"result","id":id,"ok":true,"message":m}),
+            Err(m) => json!({"type":"result","id":id,"ok":false,"message":m}),
         };
         ws.send(Message::text(reply.to_string())).await?;
     }

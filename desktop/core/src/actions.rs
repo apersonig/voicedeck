@@ -11,8 +11,8 @@ use std::{
     collections::BTreeMap,
     process::Command,
     sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
     },
 };
 
@@ -34,6 +34,8 @@ pub struct SystemExecutor {
     speak_replies: bool,
     agent_sass: bool,
     agent_settings: AgentSettings,
+    /// One cancel flag per running timer. "stop" flips them all.
+    timers: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
     /// For "do:" responses: the same config without custom prompts, so a prompt can't trigger itself.
     plain: Config,
 }
@@ -48,19 +50,28 @@ impl SystemExecutor {
             hub,
             lights: crate::lights::Lights::new(cfg.lights.clone()),
             tts_command: cfg.tts_command.trim().to_string(),
-            plain: Config { custom: vec![], ..cfg.clone() },
+            plain: Config {
+                custom: vec![],
+                ..cfg.clone()
+            },
             speak_replies: cfg.speak_replies,
             agent_sass: cfg.agent_sass,
+            timers: Arc::new(Mutex::new(Vec::new())),
             // piper_exe may be left empty when `pip install piper-tts` put "piper" on the PATH.
             piper: (!cfg.piper_model.trim().is_empty()).then(|| {
                 let exe = cfg.piper_exe.trim();
-                (if exe.is_empty() { "piper" } else { exe }.to_string(), cfg.piper_model.trim().to_string())
+                (
+                    if exe.is_empty() { "piper" } else { exe }.to_string(),
+                    cfg.piper_model.trim().to_string(),
+                )
             }),
             jarvis_sound: std::path::Path::new(&cfg.ready_sound).with_file_name("jarvis.mp3"),
             agent_settings: AgentSettings {
                 max_steps: cfg.agent_max_steps,
                 confirm_start: cfg.agent_confirm_start,
-                debug_dir: cfg.agent_debug.then(|| std::env::temp_dir().join("voicedeck-agent")),
+                debug_dir: cfg
+                    .agent_debug
+                    .then(|| std::env::temp_dir().join("voicedeck-agent")),
                 ..defaults
             },
         }
@@ -104,18 +115,61 @@ impl SystemExecutor {
         let lower = part.to_lowercase();
         if lower.starts_with("say:") {
             let text = part[4..].trim();
-            return speak(text, &self.tts_command, self.piper.as_ref()).map(|_| format!("Said: {text}"));
+            return speak(text, &self.tts_command, self.piper.as_ref())
+                .map(|_| format!("Said: {text}"));
         }
         if lower.starts_with("play:") {
             return self.play_file(&part[5..]);
         }
         if lower.starts_with("wait:") {
-            let secs: f32 = part[5..].trim().trim_end_matches('s').trim().parse().map_err(|_| format!("\"{part}\": wait needs a number of seconds"))?;
+            let secs: f32 = part[5..]
+                .trim()
+                .trim_end_matches('s')
+                .trim()
+                .parse()
+                .map_err(|_| format!("\"{part}\": wait needs a number of seconds"))?;
             std::thread::sleep(std::time::Duration::from_secs_f32(secs.clamp(0.0, 60.0)));
             return Ok(format!("Waited {secs} s"));
         }
-        let action = crate::commands::parse(part, &self.plain).ok_or(format!("\"{part}\" is not a command"))?;
+        let action = crate::commands::parse(part, &self.plain)
+            .ok_or(format!("\"{part}\" is not a command"))?;
         self.run(&action)
+    }
+
+    /// Waits on a background thread, rings the PC and pushes a notification to every phone.
+    fn start_timer(&self, seconds: u64, label: &str) -> Result<String, String> {
+        if seconds == 0 || seconds > 24 * 3600 {
+            return Err("A timer must be between 1 second and 24 hours.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.timers.lock().unwrap().push(cancel.clone());
+        let (hub, message) = (self.hub.clone(), label.to_string());
+        std::thread::spawn(move || {
+            // 250 ms steps keep the wakeups low and make "stop" quick.
+            for _ in 0..seconds * 4 {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = ring();
+            hub.send(
+                serde_json::json!({"type":"notify","title":"Timer","message":message}).to_string(),
+            );
+        });
+        Ok(format!("{label} set"))
+    }
+
+    fn stop(&self) -> Result<String, String> {
+        for cancel in self.timers.lock().unwrap().drain(..) {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        // An idle agent returns an error; stopping timers alone is still a success.
+        let _ = self.agent.control(Control::Stop);
+        Ok("Stopped".into())
     }
 
     /// Returns the sentence as the result, and speaks it when spoken replies are on.
@@ -129,12 +183,14 @@ impl SystemExecutor {
     }
 
     fn start_agent(&self, task: &str) -> Result<String, String> {
-        if !model::is_loaded(&self.model)? {
-            return Err("The model isn't loaded. Say \"load model\" first.".into());
-        }
+        model::check_ready(&self.model)?;
         let deps = Arc::new(AgentDeps::real(&self.model, self.agent_settings.clone()));
         let hub = self.hub.clone();
-        let (sass, custom, piper) = (self.agent_sass, self.tts_command.clone(), self.piper.clone());
+        let (sass, custom, piper) = (
+            self.agent_sass,
+            self.tts_command.clone(),
+            self.piper.clone(),
+        );
         self.agent.start(
             task.to_string(),
             deps,
@@ -173,13 +229,12 @@ impl Executor for SystemExecutor {
             UnloadModel => model::unload(&self.model),
             Agent(task) => self.start_agent(task),
             Describe => {
-                if !model::is_loaded(&self.model)? {
-                    return Err("The model isn't loaded. Say \"load model\" first.".into());
-                }
+                model::check_ready(&self.model)?;
                 let text = crate::agent_io::describe_screen(&self.model)?;
                 if self.speak_replies {
                     // Read it out in the background so the answer reaches the phone straight away.
-                    let (words, custom, piper) = (text.clone(), self.tts_command.clone(), self.piper.clone());
+                    let (words, custom, piper) =
+                        (text.clone(), self.tts_command.clone(), self.piper.clone());
                     std::thread::spawn(move || {
                         let _ = speak(&words, &custom, piper.as_ref());
                     });
@@ -200,8 +255,17 @@ impl Executor for SystemExecutor {
                 self.lights.run(LightCmd::Colour(hue))
             }
             LightsWhite(n) => self.lights.run(LightCmd::White(*n)),
+            LightsNamed(name, cmd) => self.lights.run_named(name, *cmd),
+            LightsPercent(n) => self.lights.run(LightCmd::Brightness(*n)),
+            Timer { seconds, label } => self.start_timer(*seconds, label),
+            Stop => self.stop(),
+            Type(text) => type_text(text),
             Kill(target) => {
-                speak(&format!("killing {target}"), &self.tts_command, self.piper.as_ref())?;
+                speak(
+                    &format!("killing {target}"),
+                    &self.tts_command,
+                    self.piper.as_ref(),
+                )?;
                 model::play_sound(&self.jarvis_sound).map(|_| format!("Killed {target}"))
             }
             Custom(response) => self.custom(response),
@@ -219,6 +283,39 @@ impl Executor for SystemExecutor {
 
 fn enigo() -> Result<Enigo, String> {
     Enigo::new(&Settings::default()).map_err(|e| format!("input unavailable: {e}"))
+}
+
+/// Types shared text into the window that has focus.
+fn type_text(text: &str) -> Result<String, String> {
+    let text = text.trim_end_matches('\0');
+    if text.trim().is_empty() {
+        return Err("There is no text to type.".into());
+    }
+    let count = text.chars().count();
+    if count > 8000 {
+        return Err("That text is too long. Share 8000 characters or fewer.".into());
+    }
+    let mut e = enigo()?;
+    e.text(text)
+        .map_err(|e| format!("could not type the text: {e}"))?;
+    Ok(format!("Typed {count} characters"))
+}
+
+/// A short ring for a finished timer. Windows uses a system WAV when it exists; the console
+/// beep is the fallback, because many laptops have no PC speaker.
+fn ring() -> Result<(), String> {
+    if cfg!(target_os = "windows") {
+        let wav = std::path::Path::new(r"C:\Windows\Media\Alarm01.wav");
+        if wav.exists() {
+            return crate::model::play_sound(wav);
+        }
+        let script = "1..3 | ForEach-Object { [console]::beep(880,250); Start-Sleep -Milliseconds 120; [console]::beep(1320,350); Start-Sleep -Milliseconds 180 }";
+        run(Command::new("powershell").args(["-NoProfile", "-Command", script]))
+    } else if cfg!(target_os = "macos") {
+        run(Command::new("afplay").arg("/System/Library/Sounds/Glass.aiff"))
+    } else {
+        run(Command::new("sh").args(["-c", "printf '\\a'; sleep 1"]))
+    }
 }
 
 fn key(k: Key) -> Result<(), String> {
@@ -280,12 +377,19 @@ fn speak_piper(exe: &str, model: &str, text: &str) -> Result<(), String> {
     let mut cmd = Command::new(exe);
     cmd.args(["--model", model, "-f"]).arg(&out);
     // Piper looks for its espeak data next to itself.
-    if let Some(dir) = std::path::Path::new(exe).parent().filter(|d| !d.as_os_str().is_empty()) {
+    if let Some(dir) = std::path::Path::new(exe)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         cmd.current_dir(dir);
     }
     quiet(&mut cmd);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("could not start piper ({exe}): {e}"))?;
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start piper ({exe}): {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(format!("{text}\n").as_bytes());
     }
@@ -293,7 +397,11 @@ fn speak_piper(exe: &str, model: &str, text: &str) -> Result<(), String> {
     if !output.status.success() {
         let _ = std::fs::remove_file(&out);
         let msg = String::from_utf8_lossy(&output.stderr);
-        let last = msg.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no details");
+        let last = msg
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("no details");
         return Err(format!("piper failed: {last}"));
     }
     let wav = std::fs::read(&out).map_err(|e| format!("piper made no audio: {e}"));
@@ -315,12 +423,18 @@ fn speak_with(command: &str, text: &str) -> Result<(), String> {
     }
     quiet(&mut cmd);
     cmd.env("VOICEDECK_TTS", text).stdin(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("could not start tts_command: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start tts_command: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(text.as_bytes()); // closing stdin lets the program see the end
     }
     let status = child.wait().map_err(|e| e.to_string())?;
-    if status.success() { Ok(()) } else { Err(format!("tts_command exited with {status}")) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("tts_command exited with {status}"))
+    }
 }
 
 const SASS: [&str; 5] = [
@@ -342,14 +456,18 @@ fn audio_path(text: &str) -> Option<&std::path::Path> {
 /// commas), otherwise by commas: "lights off, volume thirty".
 fn split_chain(text: &str) -> Vec<String> {
     let sep: &[char] = if text.contains(';') { &[';'] } else { &[','] };
-    text.split(sep).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    text.split(sep)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// One small step: a single volume key press on Windows (2 %), 2 points on macOS.
 fn nudge_volume(up: bool) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         let sign = if up { "+" } else { "-" };
-        let script = format!("set volume output volume ((output volume of (get volume settings)) {sign} 2)");
+        let script =
+            format!("set volume output volume ((output volume of (get volume settings)) {sign} 2)");
         run(Command::new("osascript").args(["-e", &script]))
     } else {
         key(if up { Key::VolumeUp } else { Key::VolumeDown })
@@ -433,9 +551,12 @@ fn sleep() -> Result<(), String> {
 fn show_desktop() -> Result<(), String> {
     if cfg!(target_os = "windows") {
         let mut e = enigo()?;
-        e.key(Key::Meta, Direction::Press).map_err(|e| e.to_string())?;
-        e.key(Key::Unicode('d'), Direction::Click).map_err(|e| e.to_string())?;
-        e.key(Key::Meta, Direction::Release).map_err(|e| e.to_string())
+        e.key(Key::Meta, Direction::Press)
+            .map_err(|e| e.to_string())?;
+        e.key(Key::Unicode('d'), Direction::Click)
+            .map_err(|e| e.to_string())?;
+        e.key(Key::Meta, Direction::Release)
+            .map_err(|e| e.to_string())
     } else {
         Err("show desktop is only supported on Windows".into())
     }
@@ -457,9 +578,12 @@ fn screenshot() -> Result<(), String> {
     if cfg!(target_os = "windows") {
         // Win+PrintScreen saves a PNG to Pictures\Screenshots.
         let mut e = enigo()?;
-        e.key(Key::Meta, Direction::Press).map_err(|e| e.to_string())?;
-        e.key(Key::PrintScr, Direction::Click).map_err(|e| e.to_string())?;
-        e.key(Key::Meta, Direction::Release).map_err(|e| e.to_string())
+        e.key(Key::Meta, Direction::Press)
+            .map_err(|e| e.to_string())?;
+        e.key(Key::PrintScr, Direction::Click)
+            .map_err(|e| e.to_string())?;
+        e.key(Key::Meta, Direction::Release)
+            .map_err(|e| e.to_string())
     } else if cfg!(target_os = "macos") {
         let home = dirs::home_dir().ok_or("no home directory")?;
         // A counter keeps two screenshots taken in the same second from overwriting each other.
@@ -487,7 +611,10 @@ fn open_app(target: &str) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        Command::new(target).spawn().map(|_| ()).map_err(|e| e.to_string())
+        Command::new(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -497,7 +624,10 @@ mod chain_tests {
 
     #[test]
     fn chains_split_on_commas_and_semicolons() {
-        assert_eq!(split_chain(" lights off, volume thirty,, show desktop "), vec!["lights off", "volume thirty", "show desktop"]);
+        assert_eq!(
+            split_chain(" lights off, volume thirty,, show desktop "),
+            vec!["lights off", "volume thirty", "show desktop"]
+        );
         assert_eq!(
             split_chain("open spotify; say: Opening spotify, and playing your playlist.; play: C:\\a\\vinyl.mp3; play pause"),
             vec!["open spotify", "say: Opening spotify, and playing your playlist.", "play: C:\\a\\vinyl.mp3", "play pause"]

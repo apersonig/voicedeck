@@ -90,11 +90,15 @@
       <div class="row"><dt>Port</dt><dd id="port">…</dd></div>
       <div class="row"><dt>Server</dt><dd id="server">…</dd></div>
       <div class="row"><dt>Wake address</dt><div class="line"><dd id="macs">…</dd><button class="btn quiet" id="copymac" type="button">Copy</button></div></div>
-      <div class="row"><dt>Token</dt><div class="line"><dd id="token">…</dd><button class="btn quiet" id="copy" type="button">Copy</button></div></div>
+      <div class="row"><dt>Manual token</dt><div class="line"><dd id="token">…</dd><button class="btn quiet" id="copy" type="button">Copy</button></div></div>
       <div class="row"><dt>Config file</dt><dd id="cfg">…</dd></div>
     </dl>
     <div class="actions"><button class="btn" id="pair" type="button">Pair a phone by sound</button></div>
-    <p class="msg" id="pairmsg">On the phone, tap "Pair by sound" first, then press this. The sound carries the token; do not record it.</p>
+    <p class="msg" id="pairmsg">On the phone, tap "Pair by sound" first, then press this. The sound carries a one-time code. Each phone gets its own token over the network.</p>
+    <h2>Paired phones</h2>
+    <p>Phones that paired by sound have their own token. Remove one to block it at once. The manual token above stays for hand setup.</p>
+    <div id="phonelist"></div>
+    <p class="msg" id="phonemsg"></p>
     <h2>Lights</h2>
     <p>These buttons send the same commands as "lights on" and so on.</p>
     <div class="actions" id="lightrow"></div>
@@ -111,7 +115,7 @@
 
   <section id="tab-commands" hidden>
     <h2>What you can say</h2>
-    <p>Say the wake phrase, then one of these. After "agent" or "kill", wait for the buzz and then speak. "wake computer", "enable ai pass through" (or "ai mode on") and "disable ai pass through" (or "ai mode off") are handled on the phone.</p>
+    <p>Say a wake word ("jarvis" or "friday" by default), then one of these. After "agent", "kill" or "timer", wait for the buzz and then speak. "wake computer", "enable ai pass through" (or "ai mode on") and "disable ai pass through" (or "ai mode off") are handled on the phone.</p>
     <ul class="cmds" id="cmdlist"></ul>
   </section>
 
@@ -189,6 +193,7 @@
     $('macs').textContent = (i.macs && i.macs.length) ? i.macs.join(', ') : 'none found';
     $('copymac').disabled = !(i.macs && i.macs.length);
     $('copy').onclick = (e) => copyText(i.token, e.target, 'Copy');
+    renderPhones(i.phones || []);
     $('copymac').onclick = (e) => copyText((i.macs || []).join(', '), e.target, 'Copy');
     lightsState = i.lights_ready ? 'ready' : 'missing';
     renderLights();
@@ -215,7 +220,7 @@
   invoke('list_commands').then((list) => {
     $('cmdlist').innerHTML = '';
     list.forEach((c) => { const li = document.createElement('li'); li.textContent = c; $('cmdlist').appendChild(li); });
-    lightList = list.filter((c) => c.startsWith('lights '));
+    lightList = list.filter((c) => c.startsWith('lights ') && !c.includes(' percent'));
     renderLights();
   }).catch((e) => {
     lightList = [];
@@ -314,10 +319,13 @@
       { k: 'tts_command', t: 'text', l: 'Custom voice command', h: 'Advanced. Used when no Piper voice is set. Text arrives in VOICEDECK_TTS and on standard input.' },
     ]],
     ['AI model', [
-      { k: 'model', t: 'text', l: 'Model name', h: 'Ollama tag loaded by "load model".' },
+      { k: 'ai_provider', t: 'select', l: 'AI provider', o: [['ollama', 'Ollama (local)'], ['openrouter', 'OpenRouter (cloud)']], h: 'OpenRouter uses a hosted vision model and needs no local loading. Ollama runs on this PC.' },
+      { k: 'model', t: 'text', l: 'Ollama model name', h: 'Model tag used when AI provider is Ollama. "load model" loads it.' },
       { k: 'ollama_url', t: 'text', l: 'Ollama address' },
-      { k: 'num_ctx', t: 'number', l: 'Context size', h: '8192 suits an 8 GB graphics card. Raise only if you have memory to spare.' },
-      { k: 'ready_sound', t: 'text', l: 'Model ready sound', h: 'Played when the model has loaded.' },
+      { k: 'openrouter_api_key', t: 'password', l: 'OpenRouter API key', h: 'Make a free key at openrouter.ai/keys. Stored in config.json on this PC. After restart, say "load model" to check the key and model. Free models may use your screenshots, so do not send private screens.' },
+      { k: 'openrouter_model', t: 'text', l: 'OpenRouter model', h: 'Must accept images. Default is nvidia/nemotron-3.5-super-vl:free (free vision model).' },
+      { k: 'num_ctx', t: 'number', l: 'Context size (Ollama)', h: '8192 suits an 8 GB graphics card. Used only by Ollama.' },
+      { k: 'ready_sound', t: 'text', l: 'Model ready sound', h: 'Played when a local Ollama model has loaded.' },
     ]],
     ['Screen agent', [
       { k: 'agent_confirm_start', t: 'check', l: 'Ask before starting', h: 'Recommended. Speech can be misheard.' },
@@ -332,6 +340,10 @@
       { k: 'lights.devices', t: 'lines', l: 'Device IDs', h: 'One per line. Lights with a local key are added automatically.' },
       { k: 'lights.local_keys', t: 'map', l: 'Local keys', h: 'One per line as: device ID = local key (16 characters). A local key controls the light on your Wi-Fi, with no cloud and no trial.' },
       { k: 'lights.local_ips', t: 'map', l: 'Local IP addresses (optional)', h: 'One per line as: device ID = 192.168.1.50. Only needed when the light is not found on the Wi-Fi.' },
+      { k: 'lights.names', t: 'map', l: 'Light names', h: 'One per line as: desk = device ID. Then say "desk light on" or "desk light off".' },
+    ]],
+    ['Routines', [
+      { k: 'routines', t: 'map', l: 'Schedules', h: 'One per line as: 08:00 weekdays = do: lights warm; say: Good morning. Use daily, weekdays, weekends or days like mon,wed,fri. Use connect = your command to run when a phone connects, or unlock = your command on Windows unlock.' },
     ]],
     ['Apps you can open by voice', [
       { k: 'apps', t: 'map', l: 'Apps', h: 'One per line as: spoken name = program or app. Only these can be opened.' },
@@ -383,7 +395,7 @@
     const f = $('form');
     const h = document.createElement('h2'); h.textContent = 'My commands'; f.appendChild(h);
     const p = document.createElement('p');
-    p.textContent = 'Prompt is what you say after the wake phrase. Response is what happens: plain text is spoken aloud; a path to an audio file (mp3, wav) plays it; "do: lights off, volume thirty" runs those commands (inside do: you can also use say: some words, play: C:\\path\\file.mp3 and wait: 3; separate steps with semicolons if a step contains a comma); "agent: open spotify" gives the screen agent a task. Use ordinary English words for prompts so the phone can recognise them.';
+    p.textContent = 'Prompt is what you say after the wake word. Response is what happens: plain text is spoken aloud; a path to an audio file (mp3, wav) plays it; "do: lights off, volume thirty" runs those commands (inside do: you can also use say: some words, play: C:\\path\\file.mp3 and wait: 3; separate steps with semicolons if a step contains a comma); "agent: open spotify" gives the screen agent a task. Use ordinary English words for prompts so the phone can recognise them.';
     f.appendChild(p);
     const head = document.createElement('div'); head.className = 'custom-head';
     head.innerHTML = '<span>Prompt</span><span>Response</span><span></span>'; f.appendChild(head);
@@ -450,9 +462,47 @@
     try { m.textContent = await invoke('download_apk'); }
     catch (e) { m.className = 'msg bad'; m.textContent = String(e); }
   };
+  // ---- paired phones ----
+  function renderPhones(list) {
+    const box = $('phonelist');
+    box.innerHTML = '';
+    if (!list.length) {
+      const p = document.createElement('p');
+      p.className = 'msg';
+      p.textContent = 'No phones yet. Pair by sound to add one.';
+      box.appendChild(p);
+      return;
+    }
+    list.forEach((ph) => {
+      const row = document.createElement('div');
+      row.className = 'line';
+      row.style.padding = '6px 0';
+      const name = document.createElement('span');
+      const seen = ph.last_seen ? 'last seen ' + new Date(ph.last_seen * 1000).toLocaleString() : 'never connected';
+      name.textContent = ph.name + ' — ' + seen;
+      const forget = document.createElement('button');
+      forget.type = 'button';
+      forget.className = 'btn quiet';
+      forget.textContent = 'Forget';
+      forget.onclick = async () => {
+        const m = $('phonemsg');
+        m.className = 'msg';
+        try {
+          m.textContent = await invoke('forget_phone', { id: ph.id });
+          renderPhones((await invoke('info')).phones || []);
+        } catch (e) {
+          m.className = 'msg bad';
+          m.textContent = String(e);
+        }
+      };
+      row.append(name, forget);
+      box.appendChild(row);
+    });
+  }
   window.__TAURI__.event.listen('paired', () => {
     $('pairmsg').className = 'msg';
     $('pairmsg').textContent = 'Phone paired. You can put it down.';
+    invoke('info').then((i) => renderPhones(i.phones || [])).catch(() => {});
   });
   window.__TAURI__.event.listen('pair-error', (e) => {
     $('pairmsg').className = 'msg bad';

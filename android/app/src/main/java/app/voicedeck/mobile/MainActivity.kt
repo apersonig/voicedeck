@@ -52,6 +52,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
+    }
+
+    /** Text or a link shared from another app goes to the PC to be typed. */
+    private fun handleShare(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        if (text.isEmpty()) return
+        if (!Bus.state.value.running) {
+            Toast.makeText(this, "Start listening first, then share again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        ListenService.sendText(this, text)
+        Toast.makeText(this, "Sent to PC", Toast.LENGTH_SHORT).show()
+        intent.removeExtra(Intent.EXTRA_TEXT)
     }
 
     override fun onResume() {
@@ -81,6 +102,7 @@ private fun Screen() {
     var token by remember { mutableStateOf(prefs.token) }
     var wake by remember { mutableStateOf(prefs.wake) }
     var remind by remember { mutableStateOf(prefs.remindMinutes.toString()) }
+    var follow by remember { mutableStateOf(prefs.followUp) }
     var macs by remember { mutableStateOf(prefs.macs) }
     var task by remember { mutableStateOf("") }
     var typed by remember { mutableStateOf("") }
@@ -99,8 +121,10 @@ private fun Screen() {
         prefs.hosts = hosts
         prefs.port = port.toIntOrNull() ?: 8765
         prefs.token = token.trim()
-        prefs.wake = wake.trim().lowercase().ifEmpty { "hey computer" }
+        prefs.wake = VoiceEngine.parseWakeWords(wake).joinToString(", ")
+        wake = prefs.wake
         prefs.remindMinutes = (remind.toIntOrNull() ?: 2).coerceIn(0, 60)
+        prefs.followUp = follow
         prefs.macs = macs.trim()
         if (ui.running) ListenService.reload(ctx)
         Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show()
@@ -135,7 +159,7 @@ private fun Screen() {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             StatusRow("Microphone", micText(ui), bad = ui.mic == MicState.OFF)
             StatusRow("PC", linkText(ui, prefs.hostList().isEmpty() || !prefs.hasAnyToken()))
-            StatusRow("AI passthrough", if (ui.passthrough) "On: say the wake phrase, then anything" else "Off")
+            StatusRow("AI passthrough", if (ui.passthrough) "On: say the wake word, then anything" else "Off")
             StatusRow("Now", ui.stage)
             StatusRow("Last heard", ui.lastHeard.ifEmpty { "nothing yet" })
             StatusRow("Last result", ui.lastResult.ifEmpty { "none" })
@@ -196,7 +220,7 @@ private fun Screen() {
 
         Text("Send a command", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
         Text(
-            "Use this when speech mishears you. The text goes to the PC exactly like a spoken command.",
+            "Use this when speech mishears you. The text goes to the PC exactly like a spoken command. You can also share text or a link from another app to VoiceDeck; the PC types it into the active window.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -213,7 +237,7 @@ private fun Screen() {
         Text("Commands", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 28.dp, bottom = 4.dp))
         val spoken = prefs.phrases.ifEmpty { VoiceEngine.DEFAULT_PHRASES } + VoiceEngine.LOCAL
         Text(
-            "Say \"${prefs.wake}\" and then one of these. For \"agent\", add the task after the buzz.",
+            "Say ${VoiceEngine.quotedWakeWords(prefs.wake)}, then one of these. For \"agent\", \"kill\" or \"timer\", add the words after the buzz.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -231,7 +255,7 @@ private fun Screen() {
             }
         }) { Text("Pair by sound") }
         Text(
-            ui.pairStatus.ifEmpty { "Tap this, then press \"Pair a phone by sound\" in the PC app and hold the phone near its speakers. The sound is a 56k-style modem call and carries the token. Do not record it." },
+            ui.pairStatus.ifEmpty { "Tap this, then press \"Pair a phone by sound\" in the PC app and hold the phone near its speakers. The sound is a 56k-style modem call with a one-time code. The PC sends your own token over the network after it hears the call." },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
@@ -249,10 +273,20 @@ private fun Screen() {
             },
             modifier = Modifier.padding(bottom = 8.dp),
         ) { Text("Wake PC") }
-        Field("Token", token, { token = it }, secret = true)
+        Field("Manual token (optional)", token, { token = it }, secret = true)
 
         Text("Voice", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
-        Field("Wake phrase", wake, { wake = it })
+        Field("Wake words (comma separated)", wake, { wake = it }, hint = "e.g. jarvis, friday")
+        OutlinedButton(
+            onClick = { follow = !follow },
+            modifier = Modifier.padding(top = 4.dp),
+        ) { Text(if (follow) "Follow-up listening: on" else "Follow-up listening: off") }
+        Text(
+            "When on, VoiceDeck listens for 5 more seconds after a command, without a wake word. Say \"stop\" to end it. It uses more battery.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+        )
         Field("Re-remind every N minutes when mic is off (0 = once)", remind, { remind = it }, keyboard = KeyboardType.Number)
 
         Button(onClick = { save() }, modifier = Modifier.padding(top = 12.dp)) { Text("Save settings") }

@@ -64,9 +64,9 @@ class PairListener(private val onFound: (PairInfo) -> Unit) {
 }
 
 /**
- * Pairing flow: listen for the sound, save the token it carries, then redeem its one-time code
- * so the PC can stop the sound and confirm. If the listening service is running it already owns
- * the microphone, so its audio is reused; otherwise a short-lived recorder is opened here.
+ * Pairing flow: listen for the sound, redeem its one-time code, and save the phone's own token
+ * from the PC's reply. If the listening service is running it already owns the microphone, so
+ * its audio is reused; otherwise a short-lived recorder is opened here.
  */
 object PairBridge {
     @Volatile private var listener: PairListener? = null
@@ -129,10 +129,8 @@ object PairBridge {
     private fun found(ctx: Context, info: PairInfo) {
         stop()
         Bus.update { it.copy(pairStatus = "Heard ${info.host}. Pairing...") }
-        // The sound carries the token, so save it before the network step. A lost reply
-        // then does not lose the pairing.
-        Prefs(ctx).addPeer(info.host, info.token, info.port)
-        if (Bus.state.value.running) ListenService.reload(ctx)
+        // The token in the sound is only a placeholder. Save nothing until the PC sends this
+        // phone's own token in the reply, so a failed network step leaves no bad peer behind.
         redeem(ctx, info)
     }
 
@@ -146,7 +144,7 @@ object PairBridge {
         val request = try {
             Request.Builder().url("ws://${info.host}:${info.port}").build()
         } catch (e: Exception) {
-            finish("Paired with ${info.host} from the sound, but its address is not valid: ${e.message}")
+            finish("Heard ${info.host}, but its address is not valid: ${e.message}")
             return
         }
         client.newWebSocket(
@@ -154,7 +152,12 @@ object PairBridge {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(
-                        JSONObject().put("type", "pair").put("code", info.code).put("device", Build.MODEL).toString(),
+                        JSONObject()
+                            .put("type", "pair")
+                            .put("code", info.code)
+                            .put("device", Build.MODEL)
+                            .put("device_id", Prefs(ctx).deviceId)
+                            .toString(),
                     )
                 }
 
@@ -162,22 +165,26 @@ object PairBridge {
                     val v = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (v.optString("type")) {
                         "paired" -> {
-                            // The reply repeats the token, but it is authoritative if the PC
-                            // changed it after the sound was made.
-                            Prefs(ctx).addPeer(info.host, v.optString("token", info.token), info.port)
+                            val own = v.optString("token")
+                            if (own.isEmpty()) {
+                                webSocket.close(1000, null)
+                                finish("Heard ${info.host}, but the PC sent no token. Update both apps and try again.")
+                                return
+                            }
+                            Prefs(ctx).addPeer(info.host, own, info.port)
                             webSocket.close(1000, null)
                             if (Bus.state.value.running) ListenService.reload(ctx)
                             finish("Paired with ${info.host} (${v.optString("os")})")
                         }
                         "error" -> {
                             webSocket.close(1000, null)
-                            finish("Paired with ${info.host} from the sound, but the PC did not confirm: ${v.optString("message")}.")
+                            finish("Heard ${info.host}, but the PC did not confirm: ${v.optString("message")}.")
                         }
                     }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    finish("Paired with ${info.host} from the sound, but could not reach ${info.host}:${info.port}. Is Tailscale on for both devices?")
+                    finish("Heard ${info.host}, but could not reach ${info.host}:${info.port}. Is Tailscale on for both devices?")
                 }
             },
         )
